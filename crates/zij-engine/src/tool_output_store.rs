@@ -167,9 +167,91 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neurust_core::tool::ToolContext;
+    use futures_util::future::BoxFuture;
+    use neurust_core::bus::Bus;
+    use neurust_core::config::Config;
+    use neurust_core::memory;
+    use neurust_core::permission::{Mode, Permissions};
+    use neurust_core::provider::{
+        ChatRequest, FinishReason, ProviderBackend, ProviderSettings, ProviderStream, StreamEvent,
+    };
+    use neurust_core::session::{CreateOptions, PromptInput, SessionManager};
+    use neurust_core::tool::{
+        ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, ToolRegistration,
+    };
+    use neurust_core::{Catalog, ModelRef};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use zij_tools::tool::{ZijToolDefinition, read::ReadTool};
+
+    struct ReadOnlyTestExecutor;
+
+    impl ToolExecutor for ReadOnlyTestExecutor {
+        fn execute<'a>(
+            &'a self,
+            tool: Arc<ToolRegistration>,
+            context: &'a ToolContext,
+            input: serde_json::Value,
+            capabilities: ToolExecutionCapabilities,
+        ) -> BoxFuture<'a, neurust_core::error::Result<ToolOutput>> {
+            Box::pin(async move { tool.execute(context, input, capabilities).await })
+        }
+    }
+
+    struct SpillRoundTripProvider {
+        calls: AtomicUsize,
+        visible_tool_reply: std::sync::Mutex<Option<String>>,
+    }
+
+    impl ProviderBackend for SpillRoundTripProvider {
+        fn catalog(&self) -> &Catalog {
+            Catalog::bundled()
+        }
+
+        fn default_model(&self, _settings: &ProviderSettings) -> Option<ModelRef> {
+            ModelRef::parse("local/spill-test")
+        }
+
+        fn stream<'a>(
+            &'a self,
+            _model: &'a ModelRef,
+            request: &'a ChatRequest,
+        ) -> BoxFuture<'a, neurust_core::provider::Result<ProviderStream>> {
+            let index = self.calls.fetch_add(1, Ordering::SeqCst);
+            if index > 0 {
+                *self.visible_tool_reply.lock().unwrap() = Some(format!("{:?}", request.messages));
+            }
+            Box::pin(async move {
+                let events: Vec<neurust_core::provider::Result<StreamEvent>> = if index == 0 {
+                    vec![
+                        Ok(StreamEvent::ToolCallStart {
+                            index: 0,
+                            id: "read-large-output".to_owned(),
+                            name: "read".to_owned(),
+                        }),
+                        Ok(StreamEvent::ToolCallDelta {
+                            index: 0,
+                            json: r#"{"path":"large.txt"}"#.to_owned(),
+                        }),
+                        Ok(StreamEvent::ToolCallEnd { index: 0 }),
+                        Ok(StreamEvent::StepFinish {
+                            usage: None,
+                            finish: Some(FinishReason::ToolCalls),
+                        }),
+                    ]
+                } else {
+                    vec![
+                        Ok(StreamEvent::TextDelta("The output reference is available.".to_owned())),
+                        Ok(StreamEvent::StepFinish {
+                            usage: None,
+                            finish: Some(FinishReason::Stop),
+                        }),
+                    ]
+                };
+                Ok(Box::pin(futures_util::stream::iter(events)) as ProviderStream)
+            })
+        }
+    }
 
     #[test]
     fn references_are_scoped_to_the_session_and_are_opaque() {
@@ -180,6 +262,24 @@ mod tests {
         assert_eq!(store.read("session-a", &reference).unwrap().as_deref(), Some("large result"));
         assert_eq!(store.read("session-b", &reference).unwrap(), None);
         assert_eq!(store.read("session-a", "zij-output://../other").unwrap(), None);
+    }
+
+    #[test]
+    fn expired_references_are_removed_and_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionOutputStore::new(root.path().join("output")).unwrap();
+        let reference = store.store("session-a", "call-a", "large result").unwrap();
+        let path =
+            store.path_for_reference("session-a", &reference).expect("stored reference has a path");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(SystemTime::now() - RETENTION - Duration::from_secs(1)),
+        )
+        .unwrap();
+
+        assert_eq!(store.read("session-a", &reference).unwrap(), None);
+        assert!(!path.exists());
     }
 
     #[tokio::test]
@@ -212,5 +312,151 @@ mod tests {
 
         assert_eq!(result.text, body);
         assert_eq!(result.metadata["kind"], "retained_tool_output");
+    }
+
+    #[tokio::test]
+    async fn neurust_spill_reference_round_trips_through_zij_store_and_read_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let source = (0..1000)
+            .map(|index| format!("line-{index:04}-{}", "x".repeat(40)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("large.txt"), &source).unwrap();
+
+        let output_store = Arc::new(SessionOutputStore::new(root.path().join("retained")).unwrap());
+        let config = Arc::new(Config::default());
+        let memory_store = Arc::new(neurust_core::memory::Memory::new());
+        let storage = memory::storage(&memory_store);
+        let bus = Bus::with_log(64, storage.log().clone());
+        let permissions = Arc::new(Permissions::new(
+            &config,
+            "project-spill-test",
+            &root.path().to_string_lossy(),
+            Mode::Bypass,
+            bus.clone(),
+            storage.permissions().clone(),
+        ));
+        let provider = Arc::new(SpillRoundTripProvider {
+            calls: AtomicUsize::new(0),
+            visible_tool_reply: std::sync::Mutex::new(None),
+        });
+        let manager = SessionManager::new(
+            Arc::clone(&config),
+            Arc::clone(&storage),
+            bus.clone(),
+            provider.clone(),
+            Arc::new(zij_tools::builtin()),
+            permissions,
+            root.path().to_path_buf(),
+            root.path().to_path_buf(),
+            Arc::new(neurust_core::identity::Identity::anonymous()),
+        )
+        .with_tool_output_store(output_store.clone())
+        .with_tool_executor(Arc::new(ReadOnlyTestExecutor));
+
+        let session = manager.create(CreateOptions::default()).await.unwrap();
+        let mut events = bus.subscribe();
+        manager.prompt(&session.id, PromptInput::new("read the large output")).await.unwrap();
+        let terminal = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.session_id.as_deref() == Some(&session.id)
+                    && event.kind == neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED
+                {
+                    break event;
+                }
+                if event.session_id.as_deref() == Some(&session.id)
+                    && event.kind == neurust_core::bus::kind::SESSION_EXECUTION_FAILED
+                {
+                    panic!("spill round-trip turn failed: {}", event.data);
+                }
+            }
+        })
+        .await
+        .expect("tool round-trip turn completes");
+        assert_eq!(terminal.kind, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED);
+
+        let visible = provider
+            .visible_tool_reply
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the model receives the tool result on the next step");
+        let start = visible.find(SCHEME).expect("model-visible output contains the Zij reference");
+        let id: String = visible[start + SCHEME.len()..]
+            .chars()
+            .take_while(|character| character.is_ascii_hexdigit() || *character == '-')
+            .collect();
+        let reference = format!("{SCHEME}{id}");
+        assert!(reference.starts_with(SCHEME));
+        assert!(
+            output_store.read(&session.id, &reference).unwrap().is_some(),
+            "model-visible reference did not resolve: {reference}"
+        );
+
+        let context = ToolContext {
+            workspace_fs: None,
+            output_store: Some(output_store.clone()),
+            identity: Arc::new(neurust_core::identity::Identity::anonymous()),
+            session_id: session.id,
+            message_id: "message-read-spill".into(),
+            call_id: "call-read-spill".into(),
+            agent: neurust_core::agent::Agent::fallback(),
+            cwd: root.path().to_path_buf(),
+            workspace_root: root.path().to_path_buf(),
+            bus,
+            permissions: None,
+            subagent: None,
+            interaction: None,
+            interrupt: None,
+        };
+        let retrieved = ReadTool
+            .execute(&context, serde_json::json!({"path": reference}))
+            .await
+            .expect("the model-visible opaque reference resolves through Zij's read tool");
+
+        let expected = source
+            .lines()
+            .enumerate()
+            .map(|(index, line)| format!("{}: {line}", index + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(retrieved.text, expected);
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn rejected_retained_reference_does_not_fall_back_to_workspace_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let context = ToolContext {
+            workspace_fs: None,
+            output_store: Some(Arc::new(
+                SessionOutputStore::new(root.path().join("output")).unwrap(),
+            )),
+            identity: Arc::new(neurust_core::identity::Identity::anonymous()),
+            session_id: "session-a".into(),
+            message_id: "message-a".into(),
+            call_id: "call-read".into(),
+            agent: neurust_core::agent::Agent::fallback(),
+            cwd: root.path().to_path_buf(),
+            workspace_root: root.path().to_path_buf(),
+            bus: neurust_core::bus::Bus::new(4),
+            permissions: None,
+            subagent: None,
+            interaction: None,
+            interrupt: None,
+        };
+
+        let error = ReadTool
+            .execute(
+                &context,
+                serde_json::json!({
+                    "path": "zij-output://00000000-0000-0000-0000-000000000000"
+                }),
+            )
+            .await
+            .expect_err("unknown retained references must be rejected");
+
+        assert!(error.to_string().contains("not found or expired"));
     }
 }
