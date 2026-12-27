@@ -533,6 +533,7 @@ fn the_diff_view_takes_keys_without_typing() {
         Row::Tool {
             id: "call_edit".into(),
             name: "edit".into(),
+            input: None,
             status: "completed".into(),
             detail: "updated a.rs".into(),
             failed: false,

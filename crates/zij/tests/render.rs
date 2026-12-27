@@ -138,6 +138,7 @@ fn every_row_type_renders() {
         Row::Tool {
             id: "call_1".into(),
             name: "read".into(),
+            input: None,
             status: "completed".into(),
             detail: "some output".into(),
             failed: false,

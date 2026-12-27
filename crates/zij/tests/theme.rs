@@ -58,6 +58,7 @@ fn busy(theme: Theme) -> App {
         Row::Tool {
             id: "t1".into(),
             name: "read".into(),
+            input: None,
             status: "completed".into(),
             detail: "store.rs".into(),
             failed: false,
@@ -70,6 +71,7 @@ fn busy(theme: Theme) -> App {
         Row::Tool {
             id: "t2".into(),
             name: "bash".into(),
+            input: None,
             status: "running".into(),
             detail: String::new(),
             failed: false,
@@ -82,6 +84,7 @@ fn busy(theme: Theme) -> App {
         Row::Tool {
             id: "t3".into(),
             name: "patch".into(),
+            input: None,
             status: "error".into(),
             detail: String::new(),
             failed: true,
@@ -94,6 +97,7 @@ fn busy(theme: Theme) -> App {
         Row::Tool {
             id: "t4".into(),
             name: "grep".into(),
+            input: None,
             status: "pending".into(),
             detail: String::new(),
             failed: false,
