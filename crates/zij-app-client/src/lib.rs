@@ -1,6 +1,6 @@
 //! Typed convenience API for daemon-backed workspace and session operations.
 
-use neurust::session::PromptInput;
+use neurust_core::session::PromptInput;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zij_client::DaemonEndpointPolicy;
@@ -475,7 +475,7 @@ impl WorkspaceClient {
     }
 
     /// Reads the effective prompt layers for this workspace.
-    pub async fn prompt_layers(&self) -> Result<neurust::prompt::PromptLayers, String> {
+    pub async fn prompt_layers(&self) -> Result<neurust_core::prompt::PromptLayers, String> {
         let value = rpc(
             &self.ipc,
             "workspace.prompt_layers",
@@ -661,14 +661,14 @@ impl WorkspaceClient {
     ) -> Result<serde_json::Value, String> {
         zij_config::config_model::mcp_server_enabled_updates(server, false)?;
         let config = self.config_walk()?;
-        if config.structured.mcp.contains_key(server) {
+        if zij_config::config_model::mcp_servers(&config.structured)?.contains_key(server) {
             return Err(format!("MCP server `{server}` is already configured"));
         }
         let cwd = cwd
             .map(|cwd| zij_config::config_model::validate_mcp_cwd(&self.workspace, cwd))
             .transpose()?;
         let value = zij_config::config_model::mcp_stdio_server_config(command, cwd.as_deref())?;
-        self.set_config(area, &format!("mcp.{server}"), value).await
+        self.set_config(area, &format!("extensions.zij.mcp.{server}"), value).await
     }
 
     /// Adds a disabled remote HTTP MCP server and activates the saved config.
@@ -681,14 +681,14 @@ impl WorkspaceClient {
     ) -> Result<serde_json::Value, String> {
         zij_config::config_model::mcp_server_enabled_updates(server, false)?;
         let config = self.config_walk()?;
-        if config.structured.mcp.contains_key(server) {
+        if zij_config::config_model::mcp_servers(&config.structured)?.contains_key(server) {
             return Err(format!("MCP server `{server}` is already configured"));
         }
         let value = zij_config::config_model::mcp_http_server_config_with_client_metadata(
             endpoint,
             client_metadata_url,
         )?;
-        self.set_config(area, &format!("mcp.{server}"), value).await
+        self.set_config(area, &format!("extensions.zij.mcp.{server}"), value).await
     }
 
     /// Enables or disables an MCP server already present in the active config.
@@ -724,7 +724,7 @@ impl WorkspaceClient {
         if !configured.iter().any(|entry| entry["name"].as_str() == Some(server)) {
             return Err(format!("MCP server `{server}` is not present in the active config"));
         }
-        self.remove_config(area, &format!("mcp.{server}")).await
+        self.remove_config(area, &format!("extensions.zij.mcp.{server}")).await
     }
 
     /// Replaces or clears one configured MCP tool's brokered destinations.
@@ -732,24 +732,25 @@ impl WorkspaceClient {
         &self,
         server: &str,
         tool: &str,
-        destinations: Option<&[neurust::tool::NetworkDestination]>,
+        destinations: Option<&[neurust_core::tool::NetworkDestination]>,
         area: zij_config::config_model::ConfigArea,
     ) -> Result<serde_json::Value, String> {
         let config = self.config_walk()?;
-        let server_config = config
-            .structured
-            .mcp
+        let servers = zij_config::config_model::mcp_servers(&config.structured)?;
+        let server_config = servers
             .get(server)
             .ok_or_else(|| format!("MCP server `{server}` is not configured"))?;
         let target = config.target_for(area);
         let current_egress: std::collections::HashMap<
             String,
-            Vec<neurust::tool::NetworkDestination>,
+            Vec<neurust_core::tool::NetworkDestination>,
         > = config
             .layers
             .iter()
             .find(|layer| layer.path == target)
-            .and_then(|layer| layer.values.get("mcp"))
+            .and_then(|layer| layer.values.get("extensions"))
+            .and_then(|extensions| extensions.get("zij"))
+            .and_then(|zij| zij.get("mcp"))
             .and_then(|servers| servers.get(server))
             .and_then(|server| server.get("tool_egress"))
             .cloned()
@@ -1268,7 +1269,7 @@ impl SessionClient {
     }
 
     /// Lists background shell jobs owned by this session.
-    pub async fn shell_jobs(&self) -> Result<Vec<neurust::shell::Job>, String> {
+    pub async fn shell_jobs(&self) -> Result<Vec<neurust_shell::Job>, String> {
         let value = rpc(
             &self.ipc,
             "session.shell_jobs",
@@ -1361,7 +1362,7 @@ impl SessionClient {
         &self,
         text: &str,
         submission_id: &str,
-    ) -> Result<Option<neurust::command::Expansion>, String> {
+    ) -> Result<Option<neurust_core::command::Expansion>, String> {
         let value = rpc(
             &self.ipc,
             "command.expand",
@@ -1457,7 +1458,7 @@ impl SessionClient {
     }
 
     /// Reads prompt overlays captured for future turns of this session.
-    pub async fn prompt_layers(&self) -> Result<neurust::prompt::PromptLayers, String> {
+    pub async fn prompt_layers(&self) -> Result<neurust_core::prompt::PromptLayers, String> {
         let value = rpc(
             &self.ipc,
             "session.prompt_layers.get",
@@ -1475,7 +1476,7 @@ impl SessionClient {
     /// Replaces this session's prompt overlays for future turns.
     pub async fn set_prompt_layers(
         &self,
-        layers: &neurust::prompt::PromptLayers,
+        layers: &neurust_core::prompt::PromptLayers,
     ) -> Result<(), String> {
         layers.validate().map_err(|error| error.to_string())?;
         rpc(
@@ -1551,7 +1552,9 @@ impl SessionClient {
     }
 
     /// Reads the session's interactive shell host/port allowlist.
-    pub async fn shell_egress(&self) -> Result<Vec<neurust::tool::NetworkDestination>, String> {
+    pub async fn shell_egress(
+        &self,
+    ) -> Result<Vec<neurust_core::tool::NetworkDestination>, String> {
         let value = rpc(
             &self.ipc,
             "session.shell_egress.get",
@@ -1568,7 +1571,7 @@ impl SessionClient {
     /// Replaces the session's interactive shell host/port allowlist.
     pub async fn set_shell_egress(
         &self,
-        destinations: Vec<neurust::tool::NetworkDestination>,
+        destinations: Vec<neurust_core::tool::NetworkDestination>,
     ) -> Result<(), String> {
         rpc(
             &self.ipc,

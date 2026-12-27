@@ -6,14 +6,14 @@
 //! streams a real `task` tool call, a real child session runs a real turn, and
 //! the parent's next step has to carry the child's words back.
 
-use neurust::Bus;
-use neurust::catalog::Catalog;
-use neurust::config::Config;
-use neurust::permission::{Mode, Permissions};
-use neurust::provider::registry::Registry;
-use neurust::session::subagent::MAX_SUBAGENT_DEPTH;
-use neurust::session::subagent::{SubagentHost, SubagentSpec};
-use neurust::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_core::Bus;
+use neurust_core::catalog::Catalog;
+use neurust_core::config::Config;
+use neurust_core::permission::{Mode, Permissions};
+use neurust_core::session::subagent::MAX_SUBAGENT_DEPTH;
+use neurust_core::session::subagent::{SubagentHost, SubagentSpec};
+use neurust_core::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_providers::provider::registry::Registry;
 use serde_json::{Value, json};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
@@ -183,21 +183,23 @@ fn config_for(url: &str) -> Config {
         default_subagent: Some("general".to_string()),
         agent: [(
             "general".to_string(),
-            neurust::config::AgentConfig {
-                mode: Some(neurust::config::AgentMode::Subagent),
+            neurust_core::config::AgentConfig {
+                mode: Some(neurust_core::config::AgentMode::Subagent),
                 ..Default::default()
             },
         )]
         .into_iter()
         .collect(),
-        permissions: neurust::config::PermissionSpec(vec![neurust::config::PermissionRule {
-            action: "*".to_string(),
-            resource: "*".to_string(),
-            effect: neurust::config::Effect::Allow,
-        }]),
+        permissions: neurust_core::config::PermissionSpec(vec![
+            neurust_core::config::PermissionRule {
+                action: "*".to_string(),
+                resource: "*".to_string(),
+                effect: neurust_core::config::Effect::Allow,
+            },
+        ]),
         provider: [(
             "mock".to_string(),
-            neurust::config::ProviderConfig {
+            neurust_core::config::ProviderConfig {
                 api: Some("anthropic".to_string()),
                 base_url: Some(url.to_string()),
                 ..Default::default()
@@ -214,7 +216,7 @@ fn manager(
     workspace: &std::path::Path,
 ) -> (SessionManager, Bus, Arc<neurust_store::Store>) {
     let catalog = Catalog::bundled().clone();
-    let registry = Registry::build(&config, &catalog, &neurust::identity::Identity::anonymous());
+    let registry = Registry::build(&config.provider_settings(), &catalog, "zij-test/2");
     let store = Arc::new(neurust_store::Store::memory().unwrap());
     let storage = neurust_store::ports::storage(&store);
     let bus = Bus::with_log(2048, storage.log().clone());
@@ -224,7 +226,7 @@ fn manager(
         &workspace.to_string_lossy(),
         Mode::DenyAll,
         bus.clone(),
-        storage.state().clone(),
+        storage.permissions().clone(),
     ));
     (
         SessionManager::new(
@@ -236,7 +238,7 @@ fn manager(
             permissions,
             workspace.to_path_buf(),
             workspace.to_path_buf(),
-            std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+            std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         ),
         bus,
         store,
@@ -308,7 +310,7 @@ async fn a_subagent_runs_and_its_answer_reaches_the_parent() {
     let children = store.children_of(&parent.id).unwrap();
     let child_id = &children[0].id;
     let progress_events: Vec<_> = std::iter::from_fn(|| live_events.try_recv().ok())
-        .filter(|event| event.kind == neurust::bus::kind::SESSION_DELEGATION_PROGRESS)
+        .filter(|event| event.kind == neurust_core::bus::kind::SESSION_DELEGATION_PROGRESS)
         .collect();
     assert!(
         progress_events.iter().any(|event| {
@@ -332,11 +334,11 @@ async fn a_subagent_runs_and_its_answer_reaches_the_parent() {
     let lifecycle = manager.replay(&parent.id, 0).unwrap().events;
     let started = lifecycle
         .iter()
-        .find(|event| event.kind == neurust::bus::kind::SESSION_DELEGATION_STARTED)
+        .find(|event| event.kind == neurust_core::bus::kind::SESSION_DELEGATION_STARTED)
         .expect("parent did not receive a durable delegation-start event");
     let finished = lifecycle
         .iter()
-        .find(|event| event.kind == neurust::bus::kind::SESSION_DELEGATION_FINISHED)
+        .find(|event| event.kind == neurust_core::bus::kind::SESSION_DELEGATION_FINISHED)
         .expect("parent did not receive a durable delegation-finished event");
     assert_eq!(started.payload.parse::<Value>().unwrap()["child_session_id"], child.id);
     assert_eq!(finished.payload.parse::<Value>().unwrap()["outcome"], "succeeded");
@@ -473,7 +475,7 @@ async fn interrupting_the_parent_cancels_detached_children_and_prevents_recovery
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(event) = events.recv().await
-                && event.kind == neurust::bus::kind::SESSION_DELEGATION_FINISHED
+                && event.kind == neurust_core::bus::kind::SESSION_DELEGATION_FINISHED
                 && event.data["child_session_id"] == child_id
             {
                 break;
@@ -522,14 +524,14 @@ async fn a_batch_runs_independent_subagents_concurrently() {
     assert_eq!(
         lifecycle
             .iter()
-            .filter(|event| event.kind == neurust::bus::kind::SESSION_DELEGATION_STARTED)
+            .filter(|event| event.kind == neurust_core::bus::kind::SESSION_DELEGATION_STARTED)
             .count(),
         2
     );
     assert_eq!(
         lifecycle
             .iter()
-            .filter(|event| event.kind == neurust::bus::kind::SESSION_DELEGATION_FINISHED)
+            .filter(|event| event.kind == neurust_core::bus::kind::SESSION_DELEGATION_FINISHED)
             .count(),
         2
     );
@@ -699,7 +701,7 @@ async fn the_offered_task_schema_supports_single_and_parallel_tasks() {
 /// with no context in it.
 #[tokio::test]
 async fn the_task_guidance_warns_that_the_child_cannot_see_the_conversation() {
-    let guidance = zij_tools::builtin().guidance(&neurust::agent::Agent::fallback());
+    let guidance = zij_tools::builtin().guidance(&neurust_core::agent::Agent::fallback());
     let task =
         guidance.iter().find(|entry| entry.name == "task").expect("no guidance for the task tool");
     assert!(

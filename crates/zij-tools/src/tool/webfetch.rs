@@ -4,7 +4,7 @@
 //! whether there is anything to convert, which is where a fetch actually goes
 //! wrong: a bot check, a binary file, a page far larger than a context window.
 
-use super::{Tool, ToolContext, ToolOutput, object_schema};
+use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
 use serde_json::{Value, json};
@@ -200,7 +200,7 @@ impl WebFetchTool {
     }
 }
 
-impl Tool for WebFetchTool {
+impl ZijToolDefinition for WebFetchTool {
     fn name(&self) -> &'static str {
         "webfetch"
     }
@@ -360,7 +360,7 @@ impl Tool for WebFetchTool {
             // scratch tree disappears with the process. Keep the interactive
             // spill behavior, but return an honest bounded prefix to the host.
             let worker_mode = self.proxy.is_some() || self.worker_egress.is_some();
-            let (body_text, spilled_path, spilled_metadata, spill_note) = if worker_mode {
+            let (body_text, spilled, output_reference, spill_note) = if worker_mode {
                 let (prefix, truncated) = worker_output_prefix(&rendered);
                 (
                     prefix,
@@ -373,15 +373,21 @@ impl Tool for WebFetchTool {
                         )
                     }),
                 )
-            } else {
-                let spilled = neurust_core::spill::bounded(
-                    &neurust_core::spill::root(&ctx.identity),
-                    &rendered,
-                    MAX_TEXT_BYTES,
-                    &ctx.session_id,
-                    &ctx.call_id,
+            } else if rendered.len() > MAX_TEXT_BYTES {
+                let (prefix, _) = worker_output_prefix(&rendered);
+                let reference = ctx
+                    .output_store
+                    .as_ref()
+                    .map(|store| store.store(&ctx.session_id, &ctx.call_id, &rendered))
+                    .transpose()
+                    .map_err(|error| Error::tool("webfetch", error))?;
+                let note = reference.as_ref().map_or_else(
+                    || "\n\n[Output truncated; retained output storage is unavailable.]".to_string(),
+                    |reference| format!("\n\n[Full output retained as `{reference}`. Use the read tool to retrieve it.]"),
                 );
-                (spilled.text.clone(), spilled.path.is_some(), spilled.metadata(), spilled.note())
+                (prefix, true, reference, Some(note))
+            } else {
+                (rendered.clone(), false, None, None)
             };
             let mut text = match &title {
                 Some(title) => format!("# {title}\n\n{body_text}"),
@@ -397,15 +403,11 @@ impl Tool for WebFetchTool {
                 "format": format,
                 "bytes": bytes.len(),
                 "overLimit": over_limit,
-                "truncated": spilled_path,
+                "truncated": spilled,
                 "title": title,
             });
-            if let (Value::Object(map), Some(spilled)) =
-                (&mut metadata, spilled_metadata.and_then(|value| value.as_object().cloned()))
-            {
-                for (key, value) in spilled {
-                    map.insert(key, value);
-                }
+            if let (Value::Object(map), Some(reference)) = (&mut metadata, output_reference) {
+                map.insert("outputReference".to_string(), Value::String(reference));
             }
             Ok(ToolOutput { text, attachments: Vec::new(), metadata })
         })
@@ -490,10 +492,8 @@ mod tests {
     #[tokio::test]
     async fn worker_fetch_returns_redirect_without_opening_an_unapproved_stream() {
         use futures_util::future::BoxFuture;
-        use neurust_core::tool::worker::{
-            EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION, read_egress_open,
-            write_egress_open_response,
-        };
+        use neurust_core::tool::worker::{EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION};
+        use neurust_worker::{read_egress_open, write_egress_open_response};
         use std::sync::Mutex;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

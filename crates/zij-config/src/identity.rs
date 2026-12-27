@@ -7,7 +7,7 @@
 //! two user agents, two sets of paths, two temporary directories. Zij Agent
 //! itself is one product, so it builds one.
 
-use neurust::identity::{Identity, Paths};
+use neurust_core::identity::{Identity, Paths};
 
 /// The identity every part of Zij Agent runs under.
 ///

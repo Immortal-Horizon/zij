@@ -9,12 +9,12 @@ use crate::worker_sandbox::WorkspaceGrant;
 #[cfg(target_os = "linux")]
 use crate::worker_sandbox::validate_workspace_origin_mount;
 #[cfg(target_os = "linux")]
-use neurust::tool::ApprovedExternalPath;
+use neurust_core::tool::ApprovedExternalPath;
 #[cfg(target_os = "linux")]
-use neurust::tool::worker::WorkspaceAccess;
-use neurust::tool::{ContainerRunRequest, ToolExecutionCapabilities};
+use neurust_core::tool::worker::WorkspaceAccess;
+use neurust_core::tool::{ContainerRunRequest, ToolExecutionCapabilities};
 #[cfg(target_os = "linux")]
-use neurust::tool::{ToolContext, ToolOutput};
+use neurust_core::tool::{ToolContext, ToolOutput};
 use serde_json::Value;
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
@@ -108,7 +108,7 @@ fn validate_egress_process_limit(process_count: u32, egress_enabled: bool) -> Re
 fn container_egress_policy(
     capabilities: &ToolExecutionCapabilities,
     requested: bool,
-) -> Result<Option<neurust::permission::ToolAccessPolicy>, String> {
+) -> Result<Option<neurust_core::permission::ToolAccessPolicy>, String> {
     if !requested {
         return Ok(None);
     }
@@ -129,7 +129,7 @@ fn valid_image_id(value: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn container_name() -> String {
-    format!("zij-sandbox-{}", neurust::id::ascending())
+    format!("zij-sandbox-{}", neurust_core::id::ascending())
 }
 
 struct ContainerEgress {
@@ -678,7 +678,7 @@ struct ContainerBrokerLease {
 impl ContainerBrokerLease {
     fn start(
         endpoint: &mut crate::worker_executor::BrokerEndpoint,
-        policy: neurust::permission::ToolAccessPolicy,
+        policy: neurust_core::permission::ToolAccessPolicy,
         execution_id: String,
         fence_generation: u64,
     ) -> Result<Self, String> {
@@ -1143,8 +1143,8 @@ async fn wait_for_interrupt(interrupt: Option<&std::sync::atomic::AtomicBool>) {
 
 #[cfg(target_os = "linux")]
 fn verify_hardlink_approval(
-    current: &[neurust::tool::worker::HardlinkWriteApproval],
-    approved: &[neurust::tool::worker::HardlinkWriteApproval],
+    current: &[neurust_core::tool::worker::HardlinkWriteApproval],
+    approved: &[neurust_core::tool::worker::HardlinkWriteApproval],
     allow_hardlink_writes: bool,
 ) -> Result<(), String> {
     if current != approved {
@@ -1244,7 +1244,7 @@ fn validate_external_symlink_grants(
 
 #[cfg(target_os = "linux")]
 pub(crate) async fn execute(
-    tool: &dyn neurust::tool::Tool,
+    tool: &neurust_core::tool::ToolRegistration,
     context: &ToolContext,
     input: &Value,
     request: ContainerRunRequest,
@@ -1254,7 +1254,7 @@ pub(crate) async fn execute(
     let limits = resource_limits(&capabilities, &request)?;
     let broker_policy = container_egress_policy(&capabilities, request.network)?;
     validate_egress_process_limit(limits.process_count, broker_policy.is_some())?;
-    let execution_id = format!("exec_{}", neurust::id::ascending());
+    let execution_id = format!("exec_{}", neurust_core::id::ascending());
     let mut broker_endpoint = if broker_policy.is_some() {
         Some(crate::worker_executor::create_broker_listener(&execution_id)?)
     } else {
@@ -1302,7 +1302,7 @@ pub(crate) async fn execute(
             .iter()
             .map(|grant| grant.host_path.clone())
             .collect::<Vec<_>>();
-        let hardlinks = neurust::tool::worker::hardlinked_write_approval_snapshot(
+        let hardlinks = neurust_core::tool::worker::hardlinked_write_approval_snapshot(
             tool,
             context,
             input,
@@ -1509,16 +1509,24 @@ pub(crate) async fn execute(
         text.push_str(&format!("\n# cleanup failed\n{error}\n"));
         return Err(text);
     }
-    let spilled = neurust::spill::bounded(
-        &neurust::spill::root(&context.identity),
-        &text,
-        MAX_OUTPUT_BYTES,
-        &context.session_id,
-        &context.call_id,
-    );
-    let mut output = spilled.text.clone();
-    if let Some(note) = spilled.note() {
-        output.push_str(&note);
+    let mut output = text.clone();
+    let mut retained = None;
+    let mut truncated = stdout_truncated || stderr_truncated;
+    if output.len() > MAX_OUTPUT_BYTES {
+        let (prefix, _) = zij_tools::util::truncate_bytes(&output, MAX_OUTPUT_BYTES);
+        output = prefix;
+        truncated = true;
+        if let Some(store) = &context.output_store {
+            retained = store.store(&context.session_id, &context.call_id, &text).ok();
+        }
+        output.push_str(&retained.as_ref().map_or_else(
+            || "\n[Output truncated; retained output storage is unavailable.]".to_owned(),
+            |reference| {
+                format!(
+                    "\n[Full output retained as `{reference}`; use the read tool to retrieve it.]"
+                )
+            },
+        ));
     }
     Ok(ToolOutput {
         text: output,
@@ -1526,7 +1534,8 @@ pub(crate) async fn execute(
         metadata: serde_json::json!({
             "language": request.language,
             "exitCode": code,
-            "truncated": stdout_truncated || stderr_truncated || spilled.path.is_some(),
+            "truncated": truncated,
+            "outputReference": retained,
             "imageId": image_id,
             "containment": {
                 "runtime": "rootless-podman",
@@ -1574,8 +1583,8 @@ mod tests {
     #[test]
     fn sandbox_admission_uses_explicit_task_resource_ceilings() {
         let capabilities = ToolExecutionCapabilities {
-            task_policy: Some(Arc::new(neurust::permission::ToolAccessPolicy {
-                tools: vec![neurust::permission::ToolResourceGrant {
+            task_policy: Some(Arc::new(neurust_core::permission::ToolAccessPolicy {
+                tools: vec![neurust_core::permission::ToolResourceGrant {
                     name: "sandbox".into(),
                     resources: vec!["*".into()],
                     commands: Vec::new(),
@@ -1632,10 +1641,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn sandbox_egress_is_limited_to_its_admitted_destinations() {
-        use neurust::permission::{EgressGrant, ToolAccessPolicy};
+        use neurust_core::permission::{EgressGrant, ToolAccessPolicy};
 
         let mut capabilities = ToolExecutionCapabilities {
-            session_egress_allowlist: Some(vec![neurust::tool::NetworkDestination {
+            session_egress_allowlist: Some(vec![neurust_core::tool::NetworkDestination {
                 host: "example.test".into(),
                 port: 443,
             }]),
@@ -1675,7 +1684,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn hardlink_approval_must_match_the_fresh_workspace_scan() {
-        use neurust::tool::worker::{HardlinkFileIdentity, HardlinkWriteApproval};
+        use neurust_core::tool::worker::{HardlinkFileIdentity, HardlinkWriteApproval};
 
         let approved = vec![HardlinkWriteApproval {
             path: Path::new("/workspace/shared.txt").to_path_buf(),
@@ -1954,18 +1963,20 @@ mod tests {
         std::fs::write(workspace.join(".env"), "API_KEY=must-not-be-visible").expect("secret file");
         std::fs::write(workspace.join("visible.txt"), "visible").expect("visible file");
 
-        let identity = Arc::new(neurust::identity::Identity::under(
+        let identity = Arc::new(neurust_core::identity::Identity::under(
             "zij",
             env!("CARGO_PKG_VERSION"),
             temporary.path().join("state"),
             zij_config::paths::home(),
         ));
-        let tool = zij_tools::tool::sandbox::SandboxTool::new(neurust::config::SandboxConfig {
-            image,
-            language: "sh".into(),
-            timeout_ms: 30_000,
-            ..Default::default()
-        });
+        let tool = Arc::new(zij_tools::tool::sandbox::SandboxTool::new(
+            neurust_core::config::SandboxConfig {
+                image,
+                language: "sh".into(),
+                timeout_ms: 30_000,
+                ..Default::default()
+            },
+        ));
         let input = serde_json::json!({
             "code": "test \"$(/bin/busybox cat /workspace/visible.txt)\" = visible || exit 31; if printf x > /workspace/escape 2>/dev/null; then exit 32; fi; test ! -s /workspace/.env || exit 33; test \"$(/bin/busybox cat /sys/fs/cgroup/memory.max)\" = 536870912 || exit 34; test \"$(/bin/busybox cat /sys/fs/cgroup/pids.max)\" = 16 || exit 35; printf isolated",
             "network": false,
@@ -1973,25 +1984,26 @@ mod tests {
             "timeout": 30_000
         });
         let request = tool.run_request(&input).expect("sandbox request");
+        let registered = zij_tools::tool::registration(tool.clone());
         let context = ToolContext {
             workspace_fs: None,
+            output_store: None,
             session_id: "ses_podman_integration".into(),
             message_id: "msg_podman_integration".into(),
             call_id: "call_podman_integration".into(),
-            agent: neurust::agent::Agent::fallback(),
+            agent: neurust_core::agent::Agent::fallback(),
             cwd: workspace.clone(),
             workspace_root: workspace.clone(),
-            bus: neurust::bus::Bus::new(16),
+            bus: neurust_core::bus::Bus::new(16),
             permissions: None,
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             identity,
         };
 
         let output = execute(
-            &tool,
+            &registered,
             &context,
             &input,
             request,
@@ -2041,14 +2053,14 @@ mod tests {
         });
         let network_request = tool.run_request(&network_input).expect("network sandbox request");
         let capabilities = ToolExecutionCapabilities {
-            session_egress_allowlist: Some(vec![neurust::tool::NetworkDestination {
+            session_egress_allowlist: Some(vec![neurust_core::tool::NetworkDestination {
                 host: egress_address.ip().to_string(),
                 port: egress_address.port(),
             }]),
             ..Default::default()
         };
         let network_output = execute(
-            &tool,
+            &registered,
             &context,
             &network_input,
             network_request,

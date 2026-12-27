@@ -27,8 +27,8 @@ fn resize(width: u16, height: u16) -> crossterm::event::Event {
     crossterm::event::Event::Resize(width, height)
 }
 
-fn event(kind: &str, data: serde_json::Value) -> neurust::bus::Event {
-    neurust::bus::Event {
+fn event(kind: &str, data: serde_json::Value) -> neurust_core::bus::Event {
+    neurust_core::bus::Event {
         id: "evt_1".into(),
         created: 0,
         kind: kind.to_string(),

@@ -1,7 +1,7 @@
 //! Workspace files, images, and bounded document text attached to a prompt.
 
 use base64::Engine;
-use neurust::session::{Attachment, AttachmentKind};
+use neurust_core::session::{Attachment, AttachmentKind};
 use std::io::Cursor;
 use std::io::Read;
 use std::path::Path;

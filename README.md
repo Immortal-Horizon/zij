@@ -1,6 +1,8 @@
 # Zij Agent
 
-Zij Agent is a local coding agent written in Rust. It provides an interactive
+Zij (formerly Picogent) is an Immortal Horizon FOSS project and a local coding
+agent written in Rust. Its v2.0.0 release is in progress on an independent
+track from Neurust. It provides an interactive
 terminal UI and headless commands, with durable sessions managed by a local
 daemon.
 

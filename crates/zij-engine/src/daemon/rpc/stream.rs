@@ -81,7 +81,7 @@ where
         {
             crate::run_service::ExecutionObservation::Pending => {}
             crate::run_service::ExecutionObservation::DurableTerminal(terminal) => {
-                let failed = terminal.kind == neurust::bus::kind::SESSION_EXECUTION_FAILED;
+                let failed = terminal.kind == neurust_core::bus::kind::SESSION_EXECUTION_FAILED;
                 if client_connected {
                     let _ = write_stream_frame(
                         &mut stream,
@@ -104,11 +104,11 @@ where
             crate::run_service::ExecutionObservation::Live(event) => {
                 let terminal = matches!(
                     event.kind.as_str(),
-                    neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED
-                        | neurust::bus::kind::SESSION_EXECUTION_FAILED
-                        | neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED
+                    neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED
+                        | neurust_core::bus::kind::SESSION_EXECUTION_FAILED
+                        | neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED
                 );
-                let failed = event.kind == neurust::bus::kind::SESSION_EXECUTION_FAILED;
+                let failed = event.kind == neurust_core::bus::kind::SESSION_EXECUTION_FAILED;
                 let reason = event.data.get("error").cloned().unwrap_or(serde_json::Value::Null);
                 let data = serde_json::to_value(event).map_err(|err| err.to_string())?;
                 if client_connected

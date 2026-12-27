@@ -23,7 +23,7 @@
 
 use std::time::Duration;
 
-use neurust::shell::{Job, Outcome};
+use neurust_shell::{Job, Outcome};
 
 /// Lines retained before the oldest are dropped.
 ///

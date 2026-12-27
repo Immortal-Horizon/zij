@@ -5,15 +5,15 @@
 //! newline-delimited JSON-RPC over real pipes, survives a server that prints a
 //! banner before it speaks, and shuts the process down on close.
 
-use neurust::config::McpServerConfig;
-use neurust::mcp::McpRegistry;
-use neurust::mcp::transport::{StdioTransport, Transport};
-use neurust::tool::ToolContext;
+use neurust_core::tool::ToolContext;
 #[cfg(target_os = "linux")]
-use neurust::tool::worker::{
+use neurust_core::tool::worker::{
     McpCallScope, McpServerSpec, McpWorkerOutcome, McpWorkerRequest, PROTOCOL_VERSION,
     read_mcp_response, write_mcp_request,
 };
+use neurust_mcp::McpServerConfig;
+use neurust_mcp::mcp::McpRegistry;
+use neurust_mcp::mcp::transport::{StdioTransport, Transport};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,18 +51,18 @@ fn config() -> McpServerConfig {
 fn context() -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".into(),
         message_id: "msg_1".into(),
         call_id: "call_1".into(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: PathBuf::from("."),
         workspace_root: PathBuf::from("."),
-        bus: neurust::Bus::new(8),
+        bus: neurust_core::Bus::new(8),
         permissions: None,
     }
 }
@@ -234,11 +234,11 @@ async fn a_real_subprocess_server_is_discovered_and_called() {
     .await
     .expect("the fixture server should start");
 
-    let client = neurust::mcp::McpClient::connect(
+    let client = neurust_mcp::mcp::McpClient::connect(
         "fixture",
         Box::new(transport),
         Duration::from_secs(10),
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     )
     .await
     .expect("the handshake should complete");
@@ -252,7 +252,7 @@ async fn a_real_subprocess_server_is_discovered_and_called() {
         .content
         .iter()
         .filter_map(|block| match block {
-            neurust::mcp::protocol::Content::Text { text } => Some(text.clone()),
+            neurust_mcp::mcp::protocol::Content::Text { text } => Some(text.clone()),
             _ => None,
         })
         .collect::<String>();
@@ -349,7 +349,7 @@ async fn sandbox_worker_launches_and_reuses_an_external_mcp_child() {
             "ZIJ_MCP_FIXTURE_TRANSCRIPT".to_owned(),
             transcript.to_string_lossy().into_owned(),
         )]),
-        workspace: neurust::tool::worker::WorkspaceAccess::None,
+        workspace: neurust_core::tool::worker::WorkspaceAccess::None,
         memory_bytes: 64 * 1024 * 1024,
         process_count: 4,
         timeout_ms: 10_000,
@@ -431,8 +431,8 @@ async fn expired_mcp_egress_grant_is_rejected_before_target_connection() {
     let broker_dir = tempfile::tempdir().expect("broker directory");
     let broker_path = broker_dir.path().join("broker.sock");
     let broker_listener = tokio::net::UnixListener::bind(&broker_path).expect("broker binds");
-    let policy = neurust::permission::ToolAccessPolicy {
-        egress: vec![neurust::permission::EgressGrant {
+    let policy = neurust_core::permission::ToolAccessPolicy {
+        egress: vec![neurust_core::permission::EgressGrant {
             tool: "mcp__fixture__network_probe".to_owned(),
             host: "127.0.0.1".to_owned(),
             ports: vec![target_port],
@@ -475,7 +475,7 @@ async fn expired_mcp_egress_grant_is_rejected_before_target_connection() {
             "ZIJ_MCP_FIXTURE_TRANSCRIPT".to_owned(),
             transcript.to_string_lossy().into_owned(),
         )]),
-        workspace: neurust::tool::worker::WorkspaceAccess::None,
+        workspace: neurust_core::tool::worker::WorkspaceAccess::None,
         memory_bytes: 64 * 1024 * 1024,
         process_count: 4,
         timeout_ms: 10_000,
@@ -520,7 +520,7 @@ async fn expired_mcp_egress_grant_is_rejected_before_target_connection() {
             fence_generation: 8,
             call_id: "call-expired".to_owned(),
             tool: "mcp__fixture__network_probe".to_owned(),
-            egress: vec![neurust::tool::NetworkDestination {
+            egress: vec![neurust_core::tool::NetworkDestination {
                 host: "127.0.0.1".to_owned(),
                 port: target_port,
             }],
@@ -581,7 +581,7 @@ async fn an_mcp_tool_rejects_a_legacy_unfenced_transport() {
     let mut servers = HashMap::new();
     servers.insert("fixture".to_string(), McpServerConfig { environment, ..config() });
     let registry =
-        McpRegistry::connect_all(&servers, &neurust::identity::Identity::anonymous()).await;
+        McpRegistry::connect_all(&servers, &neurust_core::identity::Identity::anonymous()).await;
 
     assert!(
         registry.failures().is_empty(),
@@ -592,7 +592,7 @@ async fn an_mcp_tool_rejects_a_legacy_unfenced_transport() {
 
     let tools = zij_tools::builtin();
     for tool in registry.tools() {
-        tools.register(neurust::registry::ToolEdit::add(tool));
+        tools.register(neurust_core::registry::ToolEdit::add(tool));
     }
     let discovered = tools
         .scope()
@@ -605,11 +605,15 @@ async fn an_mcp_tool_rejects_a_legacy_unfenced_transport() {
     );
 
     let error = discovered
-        .execute(&context(), json!({"text": "hello from the model"}))
+        .execute(
+            &context(),
+            json!({"text": "hello from the model"}),
+            neurust_core::tool::ToolExecutionCapabilities::default(),
+        )
         .await
         .expect_err("a legacy transport must not receive an unfenced tool call");
     match error {
-        neurust::Error::Tool { tool, message } => {
+        neurust_core::Error::Tool { tool, message } => {
             assert_eq!(tool, "mcp");
             assert!(message.contains("does not support fenced call capabilities"), "{message}");
         }

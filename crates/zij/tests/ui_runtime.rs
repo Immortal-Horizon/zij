@@ -40,7 +40,7 @@ api = "openai-compatible"
 base_url = "https://example.invalid/v1"
 api_key = "never-send-this-secret"
 
-[mcp.must-stay-in-daemon]
+[extensions.zij.mcp.must-stay-in-daemon]
 enabled = true
 command = ["zij-command-that-must-not-start"]"#,
     )

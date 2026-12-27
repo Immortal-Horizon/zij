@@ -17,21 +17,21 @@ use crate::worker_sandbox::{
     spawn_gated, unsandboxed_worker_arguments,
 };
 use futures_util::future::BoxFuture;
-use neurust::error::Error;
-use neurust::sandbox::{
+use neurust_core::error::Error;
+use neurust_core::sandbox::{
     SandboxAttestation, SandboxBackend, SandboxCallAttestation, SandboxCallRequirements,
     SandboxControl, SandboxLaunchSpec, SandboxRequirements, SandboxWorkerKind, SandboxWorkerLease,
     SandboxedWorker,
 };
-use neurust::tool::worker::{
+use neurust_core::tool::worker::{
     CapabilityManifest, McpCallScope, McpServerSpec, PROTOCOL_VERSION, WorkerOutcome,
-    WorkerRequest, WorkspaceAccess, read_mcp_response, read_response, write_mcp_request,
-    write_request,
+    WorkerRequest, WorkspaceAccess,
 };
-use neurust::tool::{
-    ApprovedExternalPath, NetworkDestination, Tool, ToolContext, ToolExecutionCapabilities,
-    ToolExecutor, ToolOutput,
+use neurust_core::tool::{
+    ApprovedExternalPath, NetworkDestination, ToolContext, ToolExecutionCapabilities, ToolExecutor,
+    ToolOutput, ToolRegistration,
 };
+use neurust_worker::{read_mcp_response, read_response, write_mcp_request, write_request};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -46,6 +46,7 @@ pub(crate) struct LinuxSandboxExecutor {
     bubblewrap: tokio::sync::OnceCell<VerifiedBubblewrap>,
     containers: Arc<crate::container_sandbox::ContainerRegistry>,
     lsp_workers: Arc<tokio::sync::Mutex<HashMap<String, PersistentLspWorker>>>,
+    shell: Option<neurust_shell::Shell>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -92,11 +93,11 @@ struct LinuxSandboxedWorker {
 }
 
 struct FormatAfterWrite<'a> {
-    tool: &'a dyn Tool,
+    tool: &'a ToolRegistration,
     context: &'a ToolContext,
     input: &'a Value,
     request: &'a WorkerRequest,
-    config: neurust::config::FormatterConfig,
+    config: neurust_core::config::FormatterConfig,
     output: ToolOutput,
     deadline: tokio::time::Instant,
 }
@@ -163,7 +164,13 @@ impl LinuxSandboxExecutor {
             bubblewrap: tokio::sync::OnceCell::new(),
             containers: Arc::new(crate::container_sandbox::ContainerRegistry::default()),
             lsp_workers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            shell: None,
         }
+    }
+
+    pub(crate) fn with_shell(mut self, shell: neurust_shell::Shell) -> Self {
+        self.shell = Some(shell);
+        self
     }
 
     pub(crate) async fn lsp_health(
@@ -222,7 +229,7 @@ impl LinuxSandboxExecutor {
         &self,
         tool: &str,
         mut request: WorkerRequest,
-    ) -> Result<neurust::tool::worker::WorkerResponse, String> {
+    ) -> Result<neurust_core::tool::worker::WorkerResponse, String> {
         if tool.is_empty() || request.tool.id.is_empty() {
             return Err("user worker request has no tool identity".into());
         }
@@ -356,9 +363,9 @@ impl LinuxSandboxExecutor {
             .canonicalize()
             .map_err(|error| format!("cannot resolve Git executable: {error}"))?;
         let access = if matches!(&operation, zij_protocol::checkpoints::Operation::List { .. }) {
-            neurust::tool::worker::WorkspaceAccess::ReadOnly
+            neurust_core::tool::worker::WorkspaceAccess::ReadOnly
         } else {
-            neurust::tool::worker::WorkspaceAccess::ReadWrite
+            neurust_core::tool::worker::WorkspaceAccess::ReadWrite
         };
         let workspace = WorkspaceGrant::from_admitted_path_with_executables(
             &workspace_root,
@@ -468,10 +475,10 @@ impl LinuxSandboxExecutor {
     #[cfg(target_os = "linux")]
     pub(crate) async fn start_mcp_transport(
         &self,
-        config: neurust::config::McpServerConfig,
+        config: neurust_mcp::McpServerConfig,
         workspace_root: &Path,
         default_timeout: Duration,
-    ) -> Result<Box<dyn neurust::mcp::transport::Transport>, String> {
+    ) -> Result<Box<dyn neurust_mcp::mcp::transport::Transport>, String> {
         start_mcp_transport(self, config, workspace_root, default_timeout).await
     }
 
@@ -502,7 +509,7 @@ impl LinuxSandboxExecutor {
         let worker_cwd = Path::new("/workspace").join(relative);
         let workspace = WorkspaceGrant::from_admitted_path_with_executables(
             &workspace_root,
-            neurust::tool::worker::WorkspaceAccess::ReadOnly,
+            neurust_core::tool::worker::WorkspaceAccess::ReadOnly,
             &[],
             &[],
             &[git],
@@ -794,7 +801,7 @@ impl LinuxSandboxExecutor {
 
     async fn execute_worker(
         &self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &ToolContext,
         input: Value,
         capabilities: ToolExecutionCapabilities,
@@ -810,11 +817,11 @@ impl LinuxSandboxExecutor {
         {
             return self.start_background_shell(tool, context, input, capabilities).await;
         }
-        let execution_id = format!("exec_{}", neurust::id::ascending());
+        let execution_id = format!("exec_{}", neurust_core::id::ascending());
         let mut request = capabilities.worker_request(
             tool.as_ref(),
             input,
-            neurust::tool::WorkerCallIdentity {
+            neurust_core::tool::WorkerCallIdentity {
                 execution_id: execution_id.clone(),
                 fence_generation: 1,
                 session_id: context.session_id.clone(),
@@ -852,7 +859,7 @@ impl LinuxSandboxExecutor {
                 .get("formatter")
                 .cloned()
                 .and_then(|value| {
-                    serde_json::from_value::<neurust::config::FormatterConfig>(value).ok()
+                    serde_json::from_value::<neurust_core::config::FormatterConfig>(value).ok()
                 })
                 .filter(|formatter| !formatter.is_off())
         } else {
@@ -860,7 +867,7 @@ impl LinuxSandboxExecutor {
         };
         if formatter_config.is_some() {
             request.tool.config["formatter"] =
-                serde_json::to_value(neurust::config::FormatterConfig::Disabled)
+                serde_json::to_value(neurust_core::config::FormatterConfig::Disabled)
                     .expect("formatter settings serialize");
         }
         let original_input = request.input.clone();
@@ -874,7 +881,7 @@ impl LinuxSandboxExecutor {
         let deadline = tokio::time::Instant::now() + limits.timeout;
         let policy = capabilities.egress_policy(tool.name());
         let broker_egress = if request.capabilities.network_scope.unwrap_or_default()
-            == neurust::permission::NetworkScope::BrokeredDestinations
+            == neurust_core::permission::NetworkScope::BrokeredDestinations
         {
             broker_destinations(&policy, tool.name())
         } else {
@@ -1023,10 +1030,10 @@ impl LinuxSandboxExecutor {
                 Ok(relative) => relative.to_path_buf(),
                 Err(_) => continue,
             };
-            let bom = before.starts_with(&neurust::util::bom::BYTES);
+            let bom = before.starts_with(&zij_tools::util::bom::BYTES);
             let mut formatter_request = WorkerRequest {
                 protocol: PROTOCOL_VERSION,
-                execution_id: format!("fmt_{}", neurust::id::ascending()),
+                execution_id: format!("fmt_{}", neurust_core::id::ascending()),
                 fence_generation: request.fence_generation,
                 session_id: request.session_id.clone(),
                 call_id: request.call_id.clone(),
@@ -1172,7 +1179,7 @@ impl LinuxSandboxExecutor {
                     std::fs::canonicalize(&candidate).unwrap_or(candidate) == normalized
                 })
             {
-                output.metadata["after"] = Value::String(neurust::util::bom::split(content).text);
+                output.metadata["after"] = Value::String(zij_tools::util::bom::split(content).text);
                 output.metadata["formatted"] = Value::String(name.clone());
             }
             if let Some(files) = output.metadata.get_mut("files").and_then(Value::as_array_mut) {
@@ -1182,7 +1189,7 @@ impl LinuxSandboxExecutor {
                     };
                     let candidate = PathBuf::from(candidate);
                     if std::fs::canonicalize(&candidate).unwrap_or(candidate) == normalized {
-                        file["after"] = Value::String(neurust::util::bom::split(content).text);
+                        file["after"] = Value::String(zij_tools::util::bom::split(content).text);
                         file["formatted"] = Value::String(name.clone());
                     }
                 }
@@ -1195,7 +1202,8 @@ impl LinuxSandboxExecutor {
                 .and_then(Value::as_array)
                 .is_some_and(|files| files.len() == 1)
         {
-            output.metadata["after"] = Value::String(neurust::util::bom::split(&changed[0].2).text);
+            output.metadata["after"] =
+                Value::String(zij_tools::util::bom::split(&changed[0].2).text);
             output.metadata["formatted"] = Value::String(changed[0].1.clone());
         }
         output.text.push_str(&format!(
@@ -1295,20 +1303,20 @@ impl LinuxSandboxExecutor {
 
     async fn start_background_shell(
         &self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &ToolContext,
         input: Value,
         capabilities: ToolExecutionCapabilities,
     ) -> Result<ToolOutput, String> {
-        let shell = context
+        let shell = self
             .shell
             .clone()
             .ok_or_else(|| "background execution needs a daemon shell registry".to_owned())?;
-        let execution_id = format!("job_{}", neurust::id::ascending());
+        let execution_id = format!("job_{}", neurust_core::id::ascending());
         let mut request = capabilities.worker_request(
             tool.as_ref(),
             input.clone(),
-            neurust::tool::WorkerCallIdentity {
+            neurust_core::tool::WorkerCallIdentity {
                 execution_id: execution_id.clone(),
                 fence_generation: 1,
                 session_id: context.session_id.clone(),
@@ -1331,7 +1339,7 @@ impl LinuxSandboxExecutor {
         let worker_cwd =
             admitted_worker_cwd(&workspace_root, &workdir, &capabilities.approved_external_paths)?;
         let execution_cwd =
-            if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+            if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
                 workdir.clone()
             } else {
                 worker_cwd
@@ -1358,17 +1366,18 @@ impl LinuxSandboxExecutor {
         )?;
         request.capabilities.external_workspace_roots = workspace.external_workspace_roots()?;
         let worker = VerifiedWorker::current_executable()?;
-        let plan = if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
-            unsandboxed_worker_arguments(
-                &worker,
-                "__shell_job",
-                Some(&workspace_root),
-                Some(&broker),
-            )?
-        } else {
-            let bwrap = self.bubblewrap().await?;
-            bubblewrap_shell_job_arguments(bwrap, &worker, &workspace, &broker)?
-        };
+        let plan =
+            if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
+                unsandboxed_worker_arguments(
+                    &worker,
+                    "__shell_job",
+                    Some(&workspace_root),
+                    Some(&broker),
+                )?
+            } else {
+                let bwrap = self.bubblewrap().await?;
+                bubblewrap_shell_job_arguments(bwrap, &worker, &workspace, &broker)?
+            };
         let cgroup = CgroupLease::create(limits, &zij_config::paths::state_dir())?;
         crate::worker_sandbox::verify_hardlink_write_snapshot(
             tool.as_ref(),
@@ -1430,7 +1439,7 @@ impl LinuxSandboxExecutor {
             .map(Duration::from_millis);
         let job = shell
             .start_with_process(
-                neurust::shell::Start {
+                neurust_shell::Start {
                     session_id: context.session_id.clone(),
                     command: command.clone(),
                     workdir,
@@ -1486,18 +1495,21 @@ fn linux_lifetime_attestation(
 ) -> SandboxAttestation {
     let mut requirements = SandboxRequirements::for_capabilities(capabilities);
     requirements.allowed_unavailable_controls = allowed_unavailable_controls.clone();
-    let network_control = if capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+    let network_control = if capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off
+    {
         SandboxControl::UnrestrictedNetwork
     } else {
         match capabilities.network_scope {
-            Some(neurust::permission::NetworkScope::DirectPublic) => {
+            Some(neurust_core::permission::NetworkScope::DirectPublic) => {
                 SandboxControl::DirectPublicNetwork
             }
-            Some(neurust::permission::NetworkScope::PrivateOnly) => SandboxControl::PrivateNetwork,
-            Some(neurust::permission::NetworkScope::Unrestricted) => {
+            Some(neurust_core::permission::NetworkScope::PrivateOnly) => {
+                SandboxControl::PrivateNetwork
+            }
+            Some(neurust_core::permission::NetworkScope::Unrestricted) => {
                 SandboxControl::UnrestrictedNetwork
             }
-            None | Some(neurust::permission::NetworkScope::BrokeredDestinations) => {
+            None | Some(neurust_core::permission::NetworkScope::BrokeredDestinations) => {
                 SandboxControl::NoDirectNetwork
             }
         }
@@ -1531,7 +1543,7 @@ fn attest_linux_call(
     broker_egress: &[NetworkDestination],
 ) -> Result<(), String> {
     let mut requirements = SandboxCallRequirements::for_worker(request, broker_egress.to_vec());
-    if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+    if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
         requirements.allowed_unavailable_controls = SandboxRequirements::for_worker(request)
             .allowed_unavailable_controls
             .intersection(&requirements.controls)
@@ -1556,11 +1568,11 @@ fn linux_browser_unavailable_controls_for(
     kind: &SandboxWorkerKind,
     capabilities: &CapabilityManifest,
 ) -> Result<BTreeSet<SandboxControl>, String> {
-    if capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+    if capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
         return Ok(SandboxRequirements::for_capabilities(capabilities).allowed_unavailable_controls);
     }
     let scope = capabilities.network_scope.unwrap_or_default();
-    if scope == neurust::permission::NetworkScope::BrokeredDestinations {
+    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
         return Ok(BTreeSet::new());
     }
     if !matches!(kind, SandboxWorkerKind::Tool { worker, .. }
@@ -1569,8 +1581,8 @@ fn linux_browser_unavailable_controls_for(
         return Err("direct network scopes are supported only by the browser worker".into());
     }
     let unavailable = match scope {
-        neurust::permission::NetworkScope::DirectPublic => {
-            if capabilities.sandbox_mode != neurust::permission::SandboxMode::Minimal {
+        neurust_core::permission::NetworkScope::DirectPublic => {
+            if capabilities.sandbox_mode != neurust_core::permission::SandboxMode::Minimal {
                 return Err(
                     "Linux direct_public browser networking requires acknowledged Minimal mode"
                         .into(),
@@ -1578,8 +1590,8 @@ fn linux_browser_unavailable_controls_for(
             }
             Some(SandboxControl::DirectPublicNetwork)
         }
-        neurust::permission::NetworkScope::PrivateOnly => {
-            if capabilities.sandbox_mode != neurust::permission::SandboxMode::Minimal {
+        neurust_core::permission::NetworkScope::PrivateOnly => {
+            if capabilities.sandbox_mode != neurust_core::permission::SandboxMode::Minimal {
                 return Err(
                     "Linux private_only browser networking requires acknowledged Minimal mode"
                         .into(),
@@ -1587,14 +1599,14 @@ fn linux_browser_unavailable_controls_for(
             }
             Some(SandboxControl::PrivateNetwork)
         }
-        neurust::permission::NetworkScope::Unrestricted => None,
-        neurust::permission::NetworkScope::BrokeredDestinations => None,
+        neurust_core::permission::NetworkScope::Unrestricted => None,
+        neurust_core::permission::NetworkScope::BrokeredDestinations => None,
     };
     Ok(unavailable.into_iter().collect())
 }
 
 fn broker_destinations(
-    policy: &neurust::permission::ToolAccessPolicy,
+    policy: &neurust_core::permission::ToolAccessPolicy,
     tool: &str,
 ) -> Vec<NetworkDestination> {
     policy
@@ -1613,27 +1625,27 @@ fn broker_destinations(
 fn policy_for_destinations(
     tool: &str,
     destinations: &[NetworkDestination],
-) -> neurust::permission::ToolAccessPolicy {
-    neurust::permission::ToolAccessPolicy {
+) -> neurust_core::permission::ToolAccessPolicy {
+    neurust_core::permission::ToolAccessPolicy {
         egress: destinations
             .iter()
-            .map(|destination| neurust::permission::EgressGrant {
+            .map(|destination| neurust_core::permission::EgressGrant {
                 tool: tool.to_owned(),
                 host: destination.host.clone(),
                 ports: vec![destination.port],
             })
             .collect(),
-        ..neurust::permission::ToolAccessPolicy::default()
+        ..neurust_core::permission::ToolAccessPolicy::default()
     }
 }
 
 #[cfg(target_os = "linux")]
 async fn start_mcp_transport(
     executor: &LinuxSandboxExecutor,
-    config: neurust::config::McpServerConfig,
+    config: neurust_mcp::McpServerConfig,
     workspace_root: &Path,
     default_timeout: Duration,
-) -> Result<Box<dyn neurust::mcp::transport::Transport>, String> {
+) -> Result<Box<dyn neurust_mcp::mcp::transport::Transport>, String> {
     if config.server_url.is_some() {
         return Err(
             "remote HTTP MCP bootstrap is not enabled by the sandboxed stdio transport".into()
@@ -1690,7 +1702,7 @@ async fn start_mcp_transport(
     let timeout_ms =
         config.timeout_ms.unwrap_or(default_timeout.as_millis().min(u64::MAX as u128) as u64);
     let spec = McpServerSpec {
-        server_id: format!("mcp_{}", neurust::id::ascending()),
+        server_id: format!("mcp_{}", neurust_core::id::ascending()),
         command: std::iter::once(
             Path::new(zij_sandbox_linux::EXECUTABLES_DIRECTORY)
                 .join("0")
@@ -1702,13 +1714,13 @@ async fn start_mcp_transport(
         cwd: Some(Path::new("/workspace").join(relative_cwd).to_string_lossy().into_owned()),
         environment: config.environment,
         workspace: WorkspaceAccess::ReadWrite,
-        memory_bytes: config.memory_bytes.unwrap_or(neurust::config::DEFAULT_MCP_MEMORY_BYTES),
-        process_count: config.process_count.unwrap_or(neurust::config::DEFAULT_MCP_PROCESS_COUNT),
+        memory_bytes: config.memory_bytes.unwrap_or(neurust_mcp::DEFAULT_MCP_MEMORY_BYTES),
+        process_count: config.process_count.unwrap_or(neurust_mcp::DEFAULT_MCP_PROCESS_COUNT),
         timeout_ms,
     };
     let capabilities = CapabilityManifest {
         workspace: WorkspaceAccess::ReadWrite,
-        sandbox_mode: neurust::permission::SandboxMode::Secure,
+        sandbox_mode: neurust_core::permission::SandboxMode::Secure,
         network_scope: None,
         workspace_origin: Some(workspace_root.clone()),
         external_workspace_roots: Vec::new(),
@@ -1788,9 +1800,9 @@ impl SandboxedMcpTransport {
         id: u64,
         method: &str,
         params: Option<Value>,
-        context: Option<&neurust::mcp::transport::CallContext>,
+        context: Option<&neurust_mcp::mcp::transport::CallContext>,
     ) -> Result<Value, String> {
-        use neurust::tool::worker::{McpWorkerOutcome, McpWorkerRequest};
+        use neurust_core::tool::worker::{McpWorkerOutcome, McpWorkerRequest};
 
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err("MCP worker is closed".to_owned());
@@ -1839,7 +1851,7 @@ impl SandboxedMcpTransport {
                 |current| current.checked_add(1),
             )
             .map_err(|_| "MCP worker call fence exhausted".to_owned())?;
-        let execution_id = format!("mcp_call_{}", neurust::id::ascending());
+        let execution_id = format!("mcp_call_{}", neurust_core::id::ascending());
         let (session_id, call_id, tool) = match context {
             Some(context) => {
                 (context.session_id.clone(), context.call_id.clone(), context.tool.clone())
@@ -1851,7 +1863,7 @@ impl SandboxedMcpTransport {
             ),
         };
         let request = McpWorkerRequest {
-            protocol: neurust::tool::worker::PROTOCOL_VERSION,
+            protocol: neurust_core::tool::worker::PROTOCOL_VERSION,
             request_id: id,
             method: method.to_owned(),
             params,
@@ -1919,7 +1931,7 @@ impl SandboxedMcpTransport {
 }
 
 #[cfg(target_os = "linux")]
-impl neurust::mcp::transport::Transport for SandboxedMcpTransport {
+impl neurust_mcp::mcp::transport::Transport for SandboxedMcpTransport {
     fn request<'a>(
         &'a self,
         id: u64,
@@ -1934,7 +1946,7 @@ impl neurust::mcp::transport::Transport for SandboxedMcpTransport {
         id: u64,
         method: &'a str,
         params: Option<Value>,
-        context: &'a neurust::mcp::transport::CallContext,
+        context: &'a neurust_mcp::mcp::transport::CallContext,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move { self.exchange(id, method, params, Some(context)).await })
     }
@@ -1969,21 +1981,21 @@ impl neurust::mcp::transport::Transport for SandboxedMcpTransport {
     }
 }
 
-impl neurust::vcs::RepoStateProvider for LinuxSandboxExecutor {
+impl neurust_core::vcs::RepoStateProvider for LinuxSandboxExecutor {
     fn snapshot<'a>(
         &'a self,
         start: &'a Path,
         stop: &'a Path,
-    ) -> BoxFuture<'a, neurust::vcs::RepoState> {
+    ) -> BoxFuture<'a, neurust_core::vcs::RepoState> {
         Box::pin(async move {
             let status = self.git_status_output(stop, start).await;
-            neurust::vcs::from_porcelain_v1_status_output(status.as_deref())
+            neurust_core::vcs::from_porcelain_v1_status_output(status.as_deref())
         })
     }
 }
 
 fn pin_shell_executables(
-    request: &mut neurust::tool::worker::WorkerRequest,
+    request: &mut neurust_core::tool::worker::WorkerRequest,
 ) -> Result<Vec<PathBuf>, String> {
     if request.tool.id == zij_tools::tool::lsp::WORKER_ID {
         let executable = request
@@ -2002,7 +2014,7 @@ fn pin_shell_executables(
         if canonical != host_path || !canonical.is_file() {
             return Err("LSP server executable is not a canonical file".into());
         }
-        if request.capabilities.sandbox_mode != neurust::permission::SandboxMode::Off {
+        if request.capabilities.sandbox_mode != neurust_core::permission::SandboxMode::Off {
             let mount = Path::new(zij_sandbox_linux::EXECUTABLES_DIRECTORY).join("0");
             request.tool.config["executable"] = Value::String(mount.to_string_lossy().into_owned());
             return Ok(vec![canonical]);
@@ -2012,7 +2024,7 @@ fn pin_shell_executables(
     if request.tool.id != zij_tools::worker::SHELL {
         return Ok(Vec::new());
     }
-    let mut config = serde_json::from_value::<neurust::config::ShellConfig>(
+    let mut config = serde_json::from_value::<neurust_shell::ShellConfig>(
         request.tool.config.get("config").cloned().ok_or("shell worker config is missing")?,
     )
     .map_err(|error| format!("invalid shell worker config: {error}"))?;
@@ -2031,7 +2043,7 @@ fn pin_shell_executables(
         if canonical != host_path {
             return Err("shell executable must use its canonical absolute path".to_owned());
         }
-        if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+        if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
             request.input["executable"] =
                 serde_json::Value::String(canonical.to_string_lossy().into_owned());
         } else {
@@ -2049,7 +2061,7 @@ fn pin_shell_executables(
             let canonical = path.canonicalize().map_err(|error| {
                 format!("cannot resolve configured shell {}: {error}", path.display())
             })?;
-            if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+            if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
                 config.path = Some(canonical.to_string_lossy().into_owned());
             } else {
                 let mount = Path::new(zij_sandbox_linux::EXECUTABLES_DIRECTORY)
@@ -2086,7 +2098,7 @@ fn pin_formatter_executable(
     if request.tool.id != zij_tools::worker::FORMATTER {
         return Err("formatter executable pinning requires a formatter worker".to_owned());
     }
-    let mut config = serde_json::from_value::<neurust::config::FormatterConfig>(
+    let mut config = serde_json::from_value::<neurust_core::config::FormatterConfig>(
         request.tool.config.get("config").cloned().ok_or("formatter config is missing")?,
     )
     .map_err(|error| format!("invalid formatter worker config: {error}"))?;
@@ -2131,7 +2143,7 @@ fn pin_formatter_executable(
         return Err("relative formatter executable resolves outside the workspace".to_owned());
     }
     let mount = Path::new(zij_sandbox_linux::EXECUTABLES_DIRECTORY).join("0");
-    if let neurust::config::FormatterConfig::Named(ref mut entries) = config {
+    if let neurust_core::config::FormatterConfig::Named(ref mut entries) = config {
         let command = entries
             .get_mut(plan.name)
             .and_then(|entry| entry.command.as_mut())
@@ -2267,11 +2279,11 @@ impl LinuxSandboxBackend<'_> {
         let mut requirements = SandboxRequirements::for_capabilities(&spec.capabilities);
         requirements.allowed_unavailable_controls = allowed_unavailable_controls.clone();
         requirements.verify(&attestation)?;
-        let lease_id = format!("lease_{}", neurust::id::ascending());
+        let lease_id = format!("lease_{}", neurust_core::id::ascending());
         let mut endpoint = create_broker_listener(&lease_id)?;
         let broker = BrokerSocket::verify(&endpoint.socket_path)?;
         let worker = VerifiedWorker::current_executable()?;
-        let plan = if spec.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+        let plan = if spec.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
             let entrypoint = match &spec.kind {
                 SandboxWorkerKind::Tool { worker: worker_spec, .. } => {
                     worker_entrypoint(&worker_spec.id)
@@ -2290,14 +2302,14 @@ impl LinuxSandboxBackend<'_> {
                     if worker_spec.id == zij_tools::tool::browser::WORKER_ID =>
                 {
                     match spec.capabilities.network_scope.unwrap_or_default() {
-                        neurust::permission::NetworkScope::BrokeredDestinations => {
+                        neurust_core::permission::NetworkScope::BrokeredDestinations => {
                             bubblewrap_browser_brokered_arguments(
                                 bwrap, &worker, &workspace, &broker,
                             )?
                         }
-                        neurust::permission::NetworkScope::DirectPublic
-                        | neurust::permission::NetworkScope::PrivateOnly
-                        | neurust::permission::NetworkScope::Unrestricted => {
+                        neurust_core::permission::NetworkScope::DirectPublic
+                        | neurust_core::permission::NetworkScope::PrivateOnly
+                        | neurust_core::permission::NetworkScope::Unrestricted => {
                             bubblewrap_browser_direct_arguments(bwrap, &worker, &workspace)?
                         }
                     }
@@ -2391,7 +2403,7 @@ impl SandboxedWorker for LinuxSandboxedWorker {
         request: &'a WorkerRequest,
         requirements: &'a SandboxCallRequirements,
         verify_call: &'a (dyn Fn(&SandboxCallAttestation) -> Result<(), String> + Send + Sync),
-    ) -> BoxFuture<'a, Result<neurust::tool::worker::WorkerResponse, String>> {
+    ) -> BoxFuture<'a, Result<neurust_core::tool::worker::WorkerResponse, String>> {
         Box::pin(async move {
             if !matches!(self.kind, SandboxWorkerKind::Tool { .. }) {
                 return Err("sandbox lease requires typed MCP calls".to_owned());
@@ -2440,10 +2452,10 @@ impl SandboxedWorker for LinuxSandboxedWorker {
 
     fn execute_mcp<'a>(
         &'a mut self,
-        request: &'a neurust::tool::worker::McpWorkerRequest,
+        request: &'a neurust_core::tool::worker::McpWorkerRequest,
         requirements: &'a SandboxCallRequirements,
         verify_call: &'a (dyn Fn(&SandboxCallAttestation) -> Result<(), String> + Send + Sync),
-    ) -> BoxFuture<'a, Result<neurust::tool::worker::McpWorkerResponse, String>> {
+    ) -> BoxFuture<'a, Result<neurust_core::tool::worker::McpWorkerResponse, String>> {
         Box::pin(async move {
             if !matches!(self.kind, SandboxWorkerKind::McpServer { .. }) {
                 return Err("sandbox lease requires typed tool calls".to_owned());
@@ -2529,25 +2541,25 @@ fn linux_call_attestation(
     broker_egress: &[NetworkDestination],
 ) -> SandboxCallAttestation {
     let network_control =
-        if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+        if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
             SandboxControl::UnrestrictedNetwork
         } else {
             match request.capabilities.network_scope.unwrap_or_default() {
-                neurust::permission::NetworkScope::BrokeredDestinations => {
+                neurust_core::permission::NetworkScope::BrokeredDestinations => {
                     SandboxControl::NoDirectNetwork
                 }
-                neurust::permission::NetworkScope::DirectPublic
-                | neurust::permission::NetworkScope::PrivateOnly
-                | neurust::permission::NetworkScope::Unrestricted => {
+                neurust_core::permission::NetworkScope::DirectPublic
+                | neurust_core::permission::NetworkScope::PrivateOnly
+                | neurust_core::permission::NetworkScope::Unrestricted => {
                     SandboxControl::UnrestrictedNetwork
                 }
             }
         };
     let mut controls = vec![network_control, SandboxControl::Timeout, SandboxControl::OutputLimit];
-    if request.capabilities.sandbox_mode != neurust::permission::SandboxMode::Off
+    if request.capabilities.sandbox_mode != neurust_core::permission::SandboxMode::Off
         && !broker_egress.is_empty()
         && request.capabilities.network_scope.unwrap_or_default()
-            == neurust::permission::NetworkScope::BrokeredDestinations
+            == neurust_core::permission::NetworkScope::BrokeredDestinations
     {
         controls.push(SandboxControl::BrokeredEgress);
     }
@@ -2590,7 +2602,7 @@ fn linux_mcp_call_attestation(
 
 #[derive(Clone)]
 struct OwnedExecutionGrant {
-    policy: neurust::permission::ToolAccessPolicy,
+    policy: neurust_core::permission::ToolAccessPolicy,
     tool: String,
     execution_id: String,
     fence_generation: u64,
@@ -2691,15 +2703,15 @@ fn start_dynamic_broker(
 impl ToolExecutor for LinuxSandboxExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: Value,
         capabilities: ToolExecutionCapabilities,
-    ) -> BoxFuture<'a, neurust::Result<ToolOutput>> {
+    ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
         Box::pin(async move {
             match execution_route(tool.as_ref(), &input) {
                 ToolExecutionRoute::DaemonService => {
-                    return tool.execute_with_capabilities(context, input, capabilities).await;
+                    return tool.execute(context, input, capabilities).await;
                 }
                 ToolExecutionRoute::Reject => {
                     return Err(Error::tool(
@@ -2731,7 +2743,7 @@ impl ToolExecutor for LinuxSandboxExecutor {
         })
     }
 
-    fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, neurust::Result<()>> {
+    fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, neurust_core::Result<()>> {
         Box::pin(async move {
             self.stop_lsp_workers(Some(session_id))
                 .await
@@ -2739,7 +2751,7 @@ impl ToolExecutor for LinuxSandboxExecutor {
         })
     }
 
-    fn shutdown<'a>(&'a self) -> BoxFuture<'a, neurust::Result<()>> {
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, neurust_core::Result<()>> {
         Box::pin(async move {
             self.stop_lsp_workers(None).await.map_err(|error| Error::tool("sandbox", error))
         })
@@ -2792,7 +2804,7 @@ impl Drop for SandboxedShellJob {
     }
 }
 
-impl neurust::shell::BackgroundProcess for SandboxedShellJob {
+impl neurust_shell::BackgroundProcess for SandboxedShellJob {
     fn take_stdout(&mut self) -> Option<Box<dyn AsyncRead + Send + Unpin>> {
         self.process.as_mut().and_then(GatedWorker::take_stdout).map(|pipe| Box::new(pipe) as _)
     }
@@ -2851,7 +2863,7 @@ pub(crate) fn create_broker_listener(execution_id: &str) -> Result<BrokerEndpoin
 
 pub(crate) async fn serve_broker(
     listener: UnixListener,
-    policy: neurust::permission::ToolAccessPolicy,
+    policy: neurust_core::permission::ToolAccessPolicy,
     tool: String,
     execution_id: String,
     fence_generation: u64,
@@ -2994,7 +3006,7 @@ mod tests {
 
         let executor = LinuxSandboxExecutor::new();
         let inside =
-            neurust::vcs::RepoStateProvider::snapshot(&executor, &workspace, &workspace).await;
+            neurust_core::vcs::RepoStateProvider::snapshot(&executor, &workspace, &workspace).await;
         assert!(inside.is_repo);
         assert_eq!(inside.branch.as_deref(), Some("inside-workspace"));
         assert_eq!(inside.changed_total, 1);
@@ -3026,7 +3038,7 @@ mod tests {
             .arg(&external_worktree);
         assert_git_command_succeeds(add_worktree);
 
-        let external = neurust::vcs::RepoStateProvider::snapshot(
+        let external = neurust_core::vcs::RepoStateProvider::snapshot(
             &executor,
             &external_worktree,
             &external_worktree,
@@ -3036,8 +3048,11 @@ mod tests {
         assert!(external.summary(5).is_none());
     }
 
-    fn shell_request(input: Value, path: Option<String>) -> neurust::tool::worker::WorkerRequest {
-        use neurust::tool::worker::{
+    fn shell_request(
+        input: Value,
+        path: Option<String>,
+    ) -> neurust_core::tool::worker::WorkerRequest {
+        use neurust_core::tool::worker::{
             CapabilityManifest, DefaultResourceLimits, PROTOCOL_VERSION, WorkerRequest, WorkerSpec,
             WorkspaceAccess,
         };
@@ -3050,7 +3065,7 @@ mod tests {
             tool: WorkerSpec::new(
                 zij_tools::worker::SHELL,
                 serde_json::json!({
-                    "config": neurust::config::ShellConfig { path, ..Default::default() }
+                    "config": neurust_shell::ShellConfig { path, ..Default::default() }
                 }),
                 WorkspaceAccess::ReadWrite,
                 DefaultResourceLimits {
@@ -3065,7 +3080,7 @@ mod tests {
             policy_generation: 1,
             capabilities: CapabilityManifest {
                 workspace: WorkspaceAccess::ReadWrite,
-                sandbox_mode: neurust::permission::SandboxMode::Secure,
+                sandbox_mode: neurust_core::permission::SandboxMode::Secure,
                 network_scope: None,
                 workspace_origin: None,
                 external_workspace_roots: Vec::new(),
@@ -3085,23 +3100,25 @@ mod tests {
     fn direct_browser_scope_requires_minimal_and_is_the_only_scope_with_missing_filter() {
         let mut request = shell_request(Value::Null, None);
         request.tool.id = zij_tools::tool::browser::WORKER_ID.to_owned();
-        request.capabilities.network_scope = Some(neurust::permission::NetworkScope::DirectPublic);
-        request.capabilities.sandbox_mode = neurust::permission::SandboxMode::Minimal;
+        request.capabilities.network_scope =
+            Some(neurust_core::permission::NetworkScope::DirectPublic);
+        request.capabilities.sandbox_mode = neurust_core::permission::SandboxMode::Minimal;
         assert_eq!(
             linux_browser_unavailable_controls(&request).unwrap(),
             BTreeSet::from([SandboxControl::DirectPublicNetwork])
         );
 
-        request.capabilities.sandbox_mode = neurust::permission::SandboxMode::Secure;
+        request.capabilities.sandbox_mode = neurust_core::permission::SandboxMode::Secure;
         assert!(linux_browser_unavailable_controls(&request).is_err());
 
-        request.capabilities.sandbox_mode = neurust::permission::SandboxMode::Minimal;
+        request.capabilities.sandbox_mode = neurust_core::permission::SandboxMode::Minimal;
         request.tool.id = zij_tools::worker::SHELL.to_owned();
         assert!(linux_browser_unavailable_controls(&request).is_err());
 
         request.tool.id = zij_tools::tool::browser::WORKER_ID.to_owned();
-        request.capabilities.network_scope = Some(neurust::permission::NetworkScope::Unrestricted);
-        request.capabilities.sandbox_mode = neurust::permission::SandboxMode::Secure;
+        request.capabilities.network_scope =
+            Some(neurust_core::permission::NetworkScope::Unrestricted);
+        request.capabilities.sandbox_mode = neurust_core::permission::SandboxMode::Secure;
         assert!(linux_browser_unavailable_controls(&request).unwrap().is_empty());
     }
 
@@ -3109,7 +3126,7 @@ mod tests {
     #[test]
     fn off_profile_attests_full_host_access_and_only_retained_process_controls() {
         let mut request = shell_request(Value::Null, None);
-        request.capabilities.sandbox_mode = neurust::permission::SandboxMode::Off;
+        request.capabilities.sandbox_mode = neurust_core::permission::SandboxMode::Off;
         request.capabilities.egress =
             vec![NetworkDestination { host: "example.test".into(), port: 443 }];
         let unavailable = linux_browser_unavailable_controls(&request).expect("Off controls");
@@ -3219,13 +3236,14 @@ mod tests {
             .expect("test executable")
             .canonicalize()
             .expect("canonical executable");
-        let config = neurust::config::FormatterConfig::Named(std::collections::BTreeMap::from([(
-            "rustfmt".to_owned(),
-            neurust::config::FormatterEntry {
-                command: Some(vec![executable.to_string_lossy().into_owned(), "$FILE".into()]),
-                ..Default::default()
-            },
-        )]));
+        let config =
+            neurust_core::config::FormatterConfig::Named(std::collections::BTreeMap::from([(
+                "rustfmt".to_owned(),
+                neurust_core::config::FormatterEntry {
+                    command: Some(vec![executable.to_string_lossy().into_owned(), "$FILE".into()]),
+                    ..Default::default()
+                },
+            )]));
         let mut request = WorkerRequest {
             protocol: PROTOCOL_VERSION,
             execution_id: "fmt_pin".into(),
@@ -3246,7 +3264,7 @@ mod tests {
             policy_generation: 1,
             capabilities: CapabilityManifest {
                 workspace: WorkspaceAccess::TargetWrite,
-                sandbox_mode: neurust::permission::SandboxMode::Secure,
+                sandbox_mode: neurust_core::permission::SandboxMode::Secure,
                 network_scope: None,
                 workspace_origin: Some(workspace.path().to_path_buf()),
                 external_workspace_roots: Vec::new(),
@@ -3261,10 +3279,10 @@ mod tests {
         };
 
         assert_eq!(pin_formatter_executable(&mut request, workspace.path()).unwrap(), [executable]);
-        let config: neurust::config::FormatterConfig =
+        let config: neurust_core::config::FormatterConfig =
             serde_json::from_value(request.tool.config["config"].clone())
                 .expect("formatter config retained");
-        let neurust::config::FormatterConfig::Named(entries) = config else {
+        let neurust_core::config::FormatterConfig::Named(entries) = config else {
             panic!("named formatter config retained");
         };
         assert_eq!(

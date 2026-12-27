@@ -1,6 +1,6 @@
 //! Redacted provider diagnostics for CLI and daemon consumers.
 
-use neurust::config::Config;
+use neurust_core::config::Config;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use url::Url;
@@ -106,7 +106,7 @@ fn safe_endpoint_origin(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neurust::config::ProviderConfig;
+    use neurust_core::config::ProviderConfig;
     use std::collections::HashMap;
 
     #[tokio::test]

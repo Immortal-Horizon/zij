@@ -1,6 +1,7 @@
 //! Bounded diagnostics for the instruction import graph.
 
-use neurust::config::Config;
+use neurust_core::config::Config;
+use neurust_core::workspace::WorkspaceContextProvider;
 use std::collections::HashSet;
 use std::fmt;
 use std::io::Read;
@@ -124,7 +125,7 @@ impl VisitResult {
 #[must_use]
 pub fn inspect(
     workspace_root: &Path,
-    identity: &Arc<neurust::Identity>,
+    identity: &Arc<neurust_core::Identity>,
     config: &Config,
 ) -> InstructionGraph {
     let workspace_root =
@@ -143,20 +144,24 @@ pub fn inspect(
         },
     );
 
-    let mut starts = neurust::instructions::from_config_with_roots(config, &roots)
+    let context_provider = neurust_workspace::FilesystemWorkspaceContext;
+    let configured = context_provider.discover_configured_instructions(
+        config,
+        &roots,
+        Some(&workspace_root),
+        None,
+    );
+    let project = context_provider.discover_project_instructions(
+        &workspace_root,
+        &workspace_root,
+        identity,
+        None,
+    );
+    let starts = configured
         .into_iter()
+        .chain(project)
         .map(|instruction| instruction.path)
         .collect::<Vec<_>>();
-    for name in neurust::instructions::file_names(identity) {
-        let path = workspace_root.join(name);
-        let is_regular_file = std::fs::symlink_metadata(&path)
-            .map(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
-            .unwrap_or(false);
-        if is_regular_file {
-            starts.push(path);
-            break;
-        }
-    }
 
     let mut scanner = Scanner {
         workspace_root,
@@ -223,7 +228,7 @@ impl Scanner {
         let Ok(content) = String::from_utf8(bytes) else {
             return VisitResult::InvalidUtf8;
         };
-        let content = neurust::util::bom::split(content.trim()).text;
+        let content = zij_tools::util::bom::split(content.trim()).text;
 
         let label = self.label(&canonical);
         let node_index = self.graph.nodes.len();
@@ -353,8 +358,8 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn identity() -> Arc<neurust::Identity> {
-        Arc::new(neurust::Identity::under("zij", "test", ".", "."))
+    fn identity() -> Arc<neurust_core::Identity> {
+        Arc::new(neurust_core::Identity::under("zij", "test", ".", "."))
     }
 
     fn config() -> Config {

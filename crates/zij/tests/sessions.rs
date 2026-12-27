@@ -10,7 +10,7 @@ mod support {
     include!("support/mod.rs");
 }
 
-use neurust::bus::{Event, kind};
+use neurust_core::bus::{Event, kind};
 use serde_json::json;
 use zij_tui::tui::state::{App, MessageAction, Row};
 

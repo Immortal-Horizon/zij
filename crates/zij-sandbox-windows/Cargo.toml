@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Windows AppContainer worker launcher and broker transport for Zij Agent"
 
 [target.'cfg(windows)'.dependencies]
-neurust.workspace = true
+neurust-core.workspace = true
 zij-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true

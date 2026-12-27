@@ -57,11 +57,11 @@ impl SandboxMode {
     }
 
     #[must_use]
-    pub const fn to_neurust(self) -> neurust::permission::SandboxMode {
+    pub const fn to_neurust(self) -> neurust_core::permission::SandboxMode {
         match self {
-            Self::Secure => neurust::permission::SandboxMode::Secure,
-            Self::Minimal => neurust::permission::SandboxMode::Minimal,
-            Self::Off => neurust::permission::SandboxMode::Off,
+            Self::Secure => neurust_core::permission::SandboxMode::Secure,
+            Self::Minimal => neurust_core::permission::SandboxMode::Minimal,
+            Self::Off => neurust_core::permission::SandboxMode::Off,
         }
     }
 }
@@ -91,12 +91,14 @@ impl NetworkScope {
     }
 
     #[must_use]
-    pub const fn to_neurust(self) -> neurust::permission::NetworkScope {
+    pub const fn to_neurust(self) -> neurust_core::permission::NetworkScope {
         match self {
-            Self::BrokeredDestinations => neurust::permission::NetworkScope::BrokeredDestinations,
-            Self::DirectPublic => neurust::permission::NetworkScope::DirectPublic,
-            Self::PrivateOnly => neurust::permission::NetworkScope::PrivateOnly,
-            Self::Unrestricted => neurust::permission::NetworkScope::Unrestricted,
+            Self::BrokeredDestinations => {
+                neurust_core::permission::NetworkScope::BrokeredDestinations
+            }
+            Self::DirectPublic => neurust_core::permission::NetworkScope::DirectPublic,
+            Self::PrivateOnly => neurust_core::permission::NetworkScope::PrivateOnly,
+            Self::Unrestricted => neurust_core::permission::NetworkScope::Unrestricted,
         }
     }
 }
@@ -440,8 +442,8 @@ impl SystemSecurityPolicy {
     pub fn intersect_egress(
         &self,
         tool: &str,
-        requested: &[neurust::tool::NetworkDestination],
-    ) -> Vec<neurust::tool::NetworkDestination> {
+        requested: &[neurust_core::tool::NetworkDestination],
+    ) -> Vec<neurust_core::tool::NetworkDestination> {
         let Some(ceiling) = &self.egress else {
             return requested.to_vec();
         };
@@ -461,14 +463,14 @@ impl SystemSecurityPolicy {
     }
 
     #[must_use]
-    pub fn neurust_ceiling(&self) -> neurust::permission::SystemToolCeiling {
-        neurust::permission::SystemToolCeiling {
+    pub fn neurust_ceiling(&self) -> neurust_core::permission::SystemToolCeiling {
+        neurust_core::permission::SystemToolCeiling {
             allowed_tools: self.allowed_tools.clone(),
             egress: self.egress.as_ref().map(|by_tool| {
                 by_tool
                     .iter()
                     .flat_map(|(tool, grants)| {
-                        grants.iter().map(|grant| neurust::permission::EgressGrant {
+                        grants.iter().map(|grant| neurust_core::permission::EgressGrant {
                             tool: tool.clone(),
                             host: grant.host.clone(),
                             ports: grant.ports.clone(),
@@ -574,7 +576,7 @@ mod tests {
         MinimumSandbox, NetworkScope, SandboxCapability, SandboxMode, SandboxSelection,
         SystemSecurityPolicy,
     };
-    use neurust::tool::NetworkDestination;
+    use neurust_core::tool::NetworkDestination;
 
     fn config(source: &str) -> toml::Value {
         toml::from_str(source).expect("valid TOML test document")

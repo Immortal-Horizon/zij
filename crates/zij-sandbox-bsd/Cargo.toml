@@ -10,7 +10,8 @@ repository.workspace = true
 [target.'cfg(any(target_os = "freebsd", target_os = "openbsd"))'.dependencies]
 futures-util.workspace = true
 libc = "0.2"
-neurust.workspace = true
+neurust-core.workspace = true
+neurust-worker.workspace = true
 zij-tools.workspace = true
 zij-sandbox.workspace = true
 serde_json.workspace = true

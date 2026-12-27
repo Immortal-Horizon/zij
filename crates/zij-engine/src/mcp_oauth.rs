@@ -49,7 +49,7 @@ impl McpOAuthAuthorizationProvider {
     }
 }
 
-impl neurust::mcp::transport::HttpAuthorizationProvider for McpOAuthAuthorizationProvider {
+impl neurust_mcp::mcp::transport::HttpAuthorizationProvider for McpOAuthAuthorizationProvider {
     fn authorization_header(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
         Box::pin(async move {
             let Some(profile) = crate::mcp_oauth_profile::load(
@@ -526,10 +526,10 @@ fn safe_error(value: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neurust::mcp::transport::{
+    use neurust_core::tool::NetworkDestination;
+    use neurust_mcp::mcp::transport::{
         CallContext, HttpAuthorizationProvider, HttpEgressAuthorizer, HttpTransport, Transport,
     };
-    use neurust::tool::NetworkDestination;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

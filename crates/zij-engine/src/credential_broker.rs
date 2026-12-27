@@ -37,7 +37,7 @@ pub struct BrokerRequest {
 #[serde(rename_all = "snake_case", tag = "kind", content = "request", deny_unknown_fields)]
 pub enum BrokerRequestKind {
     Credential(CredentialRequest),
-    ExecuteWorker { tool: String, request: Box<neurust::tool::worker::WorkerRequest> },
+    ExecuteWorker { tool: String, request: Box<neurust_core::tool::worker::WorkerRequest> },
     Checkpoint { workspace_root: PathBuf, operation: zij_protocol::checkpoints::Operation },
 }
 
@@ -82,7 +82,7 @@ pub struct BrokerResponse {
 #[serde(rename_all = "snake_case", tag = "kind", content = "value", deny_unknown_fields)]
 pub enum BrokerResult {
     Credential(Option<String>),
-    Worker(neurust::tool::worker::WorkerResponse),
+    Worker(neurust_core::tool::worker::WorkerResponse),
     Checkpoint(serde_json::Value),
 }
 
@@ -144,8 +144,8 @@ impl BrokerClient {
     pub(crate) async fn execute_worker(
         &self,
         tool: &str,
-        request: neurust::tool::worker::WorkerRequest,
-    ) -> Result<neurust::tool::worker::WorkerResponse, String> {
+        request: neurust_core::tool::worker::WorkerRequest,
+    ) -> Result<neurust_core::tool::worker::WorkerResponse, String> {
         let timeout_ms = request.capabilities.timeout_ms;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if id == 0 || id == u64::MAX {
@@ -317,7 +317,7 @@ impl BrokerRequest {
                 if tool.is_empty() || tool.len() > 256 {
                     return Err("user worker tool name is empty or too long".into());
                 }
-                if request.protocol != neurust::tool::worker::PROTOCOL_VERSION
+                if request.protocol != neurust_core::tool::worker::PROTOCOL_VERSION
                     || request.execution_id.is_empty()
                     || request.execution_id.len() > 256
                     || request.fence_generation == 0
@@ -390,7 +390,7 @@ impl BrokerResponse {
             return Err("credential broker response exceeds its size limit".into());
         }
         if let Ok(BrokerResult::Worker(response)) = &self.result {
-            if response.protocol != neurust::tool::worker::PROTOCOL_VERSION
+            if response.protocol != neurust_core::tool::worker::PROTOCOL_VERSION
                 || response.execution_id.is_empty()
                 || response.execution_id.len() > 256
                 || response.fence_generation == 0
@@ -399,7 +399,8 @@ impl BrokerResponse {
             {
                 return Err("user worker response identity is invalid".into());
             }
-            if let neurust::tool::worker::WorkerOutcome::Failed { message, .. } = &response.outcome
+            if let neurust_core::tool::worker::WorkerOutcome::Failed { message, .. } =
+                &response.outcome
                 && message.len() > 4096
             {
                 return Err("user worker error exceeds its size limit".into());
@@ -598,8 +599,8 @@ mod tests {
         }
     }
 
-    fn worker_request() -> neurust::tool::worker::WorkerRequest {
-        use neurust::tool::worker::{
+    fn worker_request() -> neurust_core::tool::worker::WorkerRequest {
+        use neurust_core::tool::worker::{
             CapabilityManifest, DefaultResourceLimits, PROTOCOL_VERSION, WorkerRequest, WorkerSpec,
             WorkspaceAccess,
         };
@@ -626,9 +627,9 @@ mod tests {
             policy_generation: 3,
             capabilities: CapabilityManifest {
                 workspace: WorkspaceAccess::ReadWrite,
-                sandbox_mode: neurust::permission::SandboxMode::Secure,
+                sandbox_mode: neurust_core::permission::SandboxMode::Secure,
                 network_scope: None,
-                workspace_origin: Some(PathBuf::from("/workspace")),
+                workspace_origin: Some(std::env::current_dir().expect("test cwd is absolute")),
                 external_workspace_roots: Vec::new(),
                 sensitive_read_paths: Vec::new(),
                 allow_hardlink_writes: false,
@@ -772,13 +773,13 @@ mod tests {
         assert_eq!(tool, "write");
         assert_eq!(request.execution_id, "exec-user-helper");
 
-        let response = neurust::tool::worker::WorkerResponse {
-            protocol: neurust::tool::worker::PROTOCOL_VERSION,
+        let response = neurust_core::tool::worker::WorkerResponse {
+            protocol: neurust_core::tool::worker::PROTOCOL_VERSION,
             execution_id: request.execution_id.clone(),
             fence_generation: request.fence_generation,
             call_id: request.call_id.clone(),
-            outcome: neurust::tool::worker::WorkerOutcome::Completed {
-                output: neurust::tool::ToolOutput::default(),
+            outcome: neurust_core::tool::worker::WorkerOutcome::Completed {
+                output: neurust_core::tool::ToolOutput::default(),
             },
         };
         let response =

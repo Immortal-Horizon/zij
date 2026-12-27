@@ -4,7 +4,9 @@
 //! ships. These defaults are inserted into the runtime config only; they are
 //! not written back into the user's configuration files.
 
-use neurust::config::{AgentConfig, AgentMode, Config, Effect, PermissionRule, PermissionSpec};
+use neurust_core::config::{
+    AgentConfig, AgentMode, Config, Effect, PermissionRule, PermissionSpec,
+};
 
 const BUILD: &str = "build";
 const PLAN: &str = "plan";
@@ -42,7 +44,7 @@ fn deny_stateful_toolbox_actions() -> PermissionSpec {
     )
 }
 
-pub(crate) fn install_defaults(config: &mut Config, identity: &neurust::Identity) {
+pub(crate) fn install_defaults(config: &mut Config, identity: &neurust_core::Identity) {
     let defaults = [
         (
             BUILD,
@@ -125,7 +127,7 @@ mod tests {
 
     #[test]
     fn zij_profiles_are_host_owned_and_config_can_override_or_disable_them() {
-        let identity = neurust::Identity::anonymous();
+        let identity = neurust_core::Identity::anonymous();
         let mut config = Config::default();
         config.agent.insert(
             BUILD.into(),
@@ -137,18 +139,18 @@ mod tests {
 
         assert_eq!(config.default_agent.as_deref(), Some(BUILD));
         assert_eq!(config.default_subagent.as_deref(), Some(GENERAL));
-        let agents = neurust::agent::load(&config);
+        let agents = neurust_core::agent::load(&config);
         assert_eq!(agents.len(), 3);
         assert_eq!(
-            neurust::agent::get(&agents, BUILD).and_then(|agent| agent.description.as_deref()),
+            neurust_core::agent::get(&agents, BUILD).and_then(|agent| agent.description.as_deref()),
             Some("user build role")
         );
-        assert!(neurust::agent::get(&agents, PLAN).is_none());
+        assert!(neurust_core::agent::get(&agents, PLAN).is_none());
         assert_eq!(
-            neurust::agent::get(&agents, GENERAL).map(|agent| agent.mode),
+            neurust_core::agent::get(&agents, GENERAL).map(|agent| agent.mode),
             Some(AgentMode::Subagent)
         );
-        let review = neurust::agent::get(&agents, REVIEW).expect("Zij Agent review profile");
+        let review = neurust_core::agent::get(&agents, REVIEW).expect("Zij Agent review profile");
         assert_eq!(review.mode, AgentMode::Subagent);
         assert!(review.permissions.as_ref().is_some_and(|permissions| {
             ["write", "edit", "patch", "shell", "task", "sandbox"].iter().all(|action| {
@@ -161,11 +163,11 @@ mod tests {
 
     #[test]
     fn plan_profile_denies_edits() {
-        let identity = neurust::Identity::anonymous();
+        let identity = neurust_core::Identity::anonymous();
         let mut config = Config::default();
         install_defaults(&mut config, &identity);
-        let agents = neurust::agent::load(&config);
-        let plan = neurust::agent::get(&agents, PLAN).expect("Zij Agent plan profile");
+        let agents = neurust_core::agent::load(&config);
+        let plan = neurust_core::agent::get(&agents, PLAN).expect("Zij Agent plan profile");
         assert!(plan.permissions.as_ref().is_some_and(|permissions| {
             permissions
                 .rules()
@@ -176,7 +178,7 @@ mod tests {
 
     #[test]
     fn partial_plan_override_keeps_prompt_and_permission_defaults() {
-        let identity = neurust::Identity::anonymous();
+        let identity = neurust_core::Identity::anonymous();
         let mut config = Config::default();
         config.agent.insert(
             PLAN.into(),
@@ -188,7 +190,7 @@ mod tests {
 
         install_defaults(&mut config, &identity);
 
-        let plan = neurust::agent::load(&config)
+        let plan = neurust_core::agent::load(&config)
             .into_iter()
             .find(|agent| agent.id == PLAN)
             .expect("plan profile remains available");
@@ -204,7 +206,7 @@ mod tests {
 
     #[test]
     fn zij_profile_keeps_a_configured_default_subagent() {
-        let identity = neurust::Identity::anonymous();
+        let identity = neurust_core::Identity::anonymous();
         let mut config =
             Config { default_subagent: Some("researcher".into()), ..Default::default() };
 

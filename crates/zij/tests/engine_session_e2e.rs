@@ -3,14 +3,16 @@
 //! tool execution, permission gating, persistence and event publication.
 
 use futures_util::future::BoxFuture;
-use neurust::Bus;
-use neurust::catalog::Catalog;
-use neurust::config::Config;
-use neurust::error::{Error, Result};
-use neurust::permission::{Mode, Permissions};
-use neurust::provider::registry::Registry;
-use neurust::session::{CreateOptions, PromptInput, SessionManager};
-use neurust::tool::{Tool, ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput};
+use neurust_core::Bus;
+use neurust_core::catalog::Catalog;
+use neurust_core::config::Config;
+use neurust_core::error::{Error, Result};
+use neurust_core::permission::{Mode, Permissions};
+use neurust_core::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_core::tool::{
+    ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, ToolRegistration,
+};
+use neurust_providers::provider::registry::Registry;
 use neurust_store::inbox::Delivery;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -27,7 +29,7 @@ struct ReadResultTestExecutor;
 impl ToolExecutor for ReadResultTestExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: Value,
         _capabilities: ToolExecutionCapabilities,
@@ -36,7 +38,7 @@ impl ToolExecutor for ReadResultTestExecutor {
             if tool.name() != "read" {
                 return Err(Error::tool(tool.name(), "test executor only permits read"));
             }
-            tool.execute(context, input).await
+            tool.execute(context, input, _capabilities).await
         })
     }
 }
@@ -311,14 +313,15 @@ async fn wait_for_event(bus: &Bus, session_id: &str, kind: &str) -> Value {
 fn config_for(url: &str) -> Config {
     let mut config = Config::default();
     config.model = Some("mock/test-model".to_string());
-    config.permissions = neurust::config::PermissionSpec(vec![neurust::config::PermissionRule {
-        action: "*".to_string(),
-        resource: "*".to_string(),
-        effect: neurust::config::Effect::Allow,
-    }]);
+    config.permissions =
+        neurust_core::config::PermissionSpec(vec![neurust_core::config::PermissionRule {
+            action: "*".to_string(),
+            resource: "*".to_string(),
+            effect: neurust_core::config::Effect::Allow,
+        }]);
     config.provider.insert(
         "mock".to_string(),
-        neurust::config::ProviderConfig {
+        neurust_core::config::ProviderConfig {
             api: Some("anthropic".to_string()),
             base_url: Some(url.to_string()),
             ..Default::default()
@@ -351,7 +354,7 @@ fn manager_with_permissions(
     mode: Mode,
 ) -> (SessionManager, Bus, Arc<neurust_store::Store>) {
     let catalog = Catalog::bundled().clone();
-    let registry = Registry::build(&config, &catalog, &neurust::identity::Identity::anonymous());
+    let registry = Registry::build(&config.provider_settings(), &catalog, "zij-test/2");
     let store = Arc::new(neurust_store::Store::memory().unwrap());
     let storage = neurust_store::ports::storage(&store);
     let bus = Bus::with_log(1024, storage.log().clone());
@@ -361,7 +364,7 @@ fn manager_with_permissions(
         &workspace.to_string_lossy(),
         mode,
         bus.clone(),
-        storage.state().clone(),
+        storage.permissions().clone(),
     ));
     let manager = SessionManager::new(
         Arc::new(config),
@@ -372,7 +375,7 @@ fn manager_with_permissions(
         permissions,
         workspace.to_path_buf(),
         workspace.to_path_buf(),
-        std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
     );
     (manager, bus, store)
 }
@@ -449,11 +452,12 @@ async fn denied_permissions_surface_as_tool_errors() {
 
     let mut config = config_for(&server.url);
     // Only reads are permitted.
-    config.permissions = neurust::config::PermissionSpec(vec![neurust::config::PermissionRule {
-        action: "read".to_string(),
-        resource: "*".to_string(),
-        effect: neurust::config::Effect::Allow,
-    }]);
+    config.permissions =
+        neurust_core::config::PermissionSpec(vec![neurust_core::config::PermissionRule {
+            action: "read".to_string(),
+            resource: "*".to_string(),
+            effect: neurust_core::config::Effect::Allow,
+        }]);
     let (manager, bus, _store) = manager(config, dir.path());
     let session = manager.create(CreateOptions::default()).await.unwrap();
     manager.prompt(&session.id, PromptInput::new("run it".to_string())).await.unwrap();
@@ -545,7 +549,7 @@ fn durable_manager(
     workspace: &std::path::Path,
 ) -> (SessionManager, Bus, Arc<neurust_store::Store>) {
     let catalog = Catalog::bundled().clone();
-    let registry = Registry::build(&config, &catalog, &neurust::identity::Identity::anonymous());
+    let registry = Registry::build(&config.provider_settings(), &catalog, "zij-test/2");
     let store = Arc::new(neurust_store::Store::open(db_path).unwrap());
     let storage = neurust_store::ports::storage(&store);
     let bus = Bus::with_log(1024, storage.log().clone());
@@ -555,7 +559,7 @@ fn durable_manager(
         &workspace.to_string_lossy(),
         Mode::DenyAll,
         bus.clone(),
-        storage.state().clone(),
+        storage.permissions().clone(),
     ));
     let manager = SessionManager::new(
         Arc::new(config),
@@ -566,8 +570,9 @@ fn durable_manager(
         permissions,
         workspace.to_path_buf(),
         workspace.to_path_buf(),
-        std::sync::Arc::new(neurust::identity::Identity::anonymous()),
-    );
+        std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
+    )
+    .with_workspace_context_provider(Arc::new(neurust_workspace::FilesystemWorkspaceContext));
     (manager, bus, store)
 }
 
@@ -1319,7 +1324,7 @@ async fn an_interrupted_session_is_reopened() {
     let session = manager.create(CreateOptions::default()).await.unwrap();
     // Exactly what a crash mid-turn leaves: the execution opened, nothing
     // closed it.
-    bus.publish(neurust::bus::kind::SESSION_EXECUTION_STARTED, Some(&session.id), json!({}));
+    bus.publish(neurust_core::bus::kind::SESSION_EXECUTION_STARTED, Some(&session.id), json!({}));
     assert!(store.has_execution_claim(&session.id).unwrap());
 
     let recovered = manager.recover().await.unwrap();
@@ -1336,7 +1341,7 @@ async fn an_interrupted_session_is_reopened() {
     );
     assert_eq!(
         store
-            .count_events_of_kind(&session.id, neurust::bus::kind::SESSION_EXECUTION_RECOVERED)
+            .count_events_of_kind(&session.id, neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED)
             .unwrap(),
         1
     );
@@ -1352,10 +1357,10 @@ async fn recovery_eventually_gives_up_on_a_poisoned_session() {
     let (manager, bus, store) = durable_manager(config_for(&server.url), &db, dir.path());
 
     let session = manager.create(CreateOptions::default()).await.unwrap();
-    let kind = neurust::bus::kind::SESSION_EXECUTION_STARTED;
-    let recovered_kind = neurust::bus::kind::SESSION_EXECUTION_RECOVERED;
+    let kind = neurust_core::bus::kind::SESSION_EXECUTION_STARTED;
+    let recovered_kind = neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED;
 
-    for _ in 0..neurust::session::MAX_RECOVERIES {
+    for _ in 0..neurust_core::session::MAX_RECOVERIES {
         bus.publish(kind, Some(&session.id), json!({}));
         let outcome = manager.recover().await.unwrap();
         assert!(outcome[0].resumed);
@@ -1371,13 +1376,13 @@ async fn recovery_eventually_gives_up_on_a_poisoned_session() {
     );
     assert_eq!(
         store.count_events_of_kind(&session.id, recovered_kind).unwrap(),
-        neurust::session::MAX_RECOVERIES,
+        neurust_core::session::MAX_RECOVERIES,
         "recovery must not keep reopening it"
     );
     // The decision is on the record, not just in memory.
     assert_eq!(
         store
-            .count_events_of_kind(&session.id, neurust::bus::kind::SESSION_EXECUTION_FAILED)
+            .count_events_of_kind(&session.id, neurust_core::bus::kind::SESSION_EXECUTION_FAILED)
             .unwrap(),
         1
     );
@@ -1644,14 +1649,16 @@ async fn a_tool_disabled_for_the_agent_is_refused() {
     // An agent that may read but may not shell.
     let mut tools = std::collections::HashMap::new();
     tools.insert("shell".to_string(), false);
-    config
-        .agent
-        .insert("reader".to_string(), neurust::config::AgentConfig { tools, ..Default::default() });
+    config.agent.insert(
+        "reader".to_string(),
+        neurust_core::config::AgentConfig { tools, ..Default::default() },
+    );
     // The configuration under test, checked here rather than inside the mock
     // server: the server's handler runs in its own task, so a failed assertion
     // in there panics that task and the test still reports success.
-    let loaded = neurust::agent::load(&config);
-    let reader = neurust::agent::get(&loaded, "reader").expect("the configured agent is missing");
+    let loaded = neurust_core::agent::load(&config);
+    let reader =
+        neurust_core::agent::get(&loaded, "reader").expect("the configured agent is missing");
     assert_eq!(
         reader.tools.get("shell"),
         Some(&false),
@@ -1727,13 +1734,14 @@ async fn the_gate_is_per_agent_not_per_process() {
     let mut config = config_for(&server.url);
     let mut tools = std::collections::HashMap::new();
     tools.insert("shell".to_string(), false);
-    config
-        .agent
-        .insert("reader".to_string(), neurust::config::AgentConfig { tools, ..Default::default() });
+    config.agent.insert(
+        "reader".to_string(),
+        neurust_core::config::AgentConfig { tools, ..Default::default() },
+    );
     config.agent.insert(
         "build".to_string(),
-        neurust::config::AgentConfig {
-            mode: Some(neurust::config::AgentMode::Primary),
+        neurust_core::config::AgentConfig {
+            mode: Some(neurust_core::config::AgentMode::Primary),
             ..Default::default()
         },
     );

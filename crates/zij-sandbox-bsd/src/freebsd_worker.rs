@@ -8,17 +8,17 @@
 
 use capsicum::CapRights;
 use futures_util::future::BoxFuture;
-use neurust::error::Error;
-use neurust::sandbox::{
+use neurust_core::error::Error;
+use neurust_core::sandbox::{
     SandboxAttestation, SandboxBackend, SandboxCallAttestation, SandboxCallRequirements,
     SandboxControl, SandboxLaunchSpec, SandboxRequirements, SandboxWorkerKind, SandboxedWorker,
 };
-use neurust::tool::worker::{
-    WorkerRequest, WorkerResponse, WorkspaceAccess, read_response, write_request,
+use neurust_core::tool::worker::{WorkerRequest, WorkerResponse, WorkspaceAccess};
+use neurust_core::tool::{
+    ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, ToolRegistration,
+    WorkerCallIdentity,
 };
-use neurust::tool::{
-    Tool, ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, WorkerCallIdentity,
-};
+use neurust_worker::{read_response, write_request};
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::File;
@@ -290,7 +290,7 @@ pub struct CapsicumExecutor;
 impl CapsicumExecutor {
     async fn execute_worker(
         &self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &ToolContext,
         input: serde_json::Value,
         capabilities: ToolExecutionCapabilities,
@@ -320,7 +320,7 @@ impl CapsicumExecutor {
             &capabilities,
         )?;
 
-        let execution_id = format!("exec_{}", neurust::id::ascending());
+        let execution_id = format!("exec_{}", neurust_core::id::ascending());
         let mut request = capabilities.worker_request(
             tool.as_ref(),
             input,
@@ -333,13 +333,13 @@ impl CapsicumExecutor {
             },
         )?;
         match request.capabilities.sandbox_mode {
-            neurust::permission::SandboxMode::Minimal => {}
-            neurust::permission::SandboxMode::Secure => {
+            neurust_core::permission::SandboxMode::Minimal => {}
+            neurust_core::permission::SandboxMode::Secure => {
                 return Err(
                     "FreeBSD Capsicum cannot provide the secure profile because worker-created network sockets and descendant process counts are not controlled; select minimal mode and acknowledge these leaks".into(),
                 );
             }
-            neurust::permission::SandboxMode::Off => {
+            neurust_core::permission::SandboxMode::Off => {
                 return Err("FreeBSD has no verified unsandboxed worker route".into());
             }
         }
@@ -436,8 +436,8 @@ impl CapsicumExecutor {
             }
         };
         match response.outcome {
-            neurust::tool::worker::WorkerOutcome::Completed { output } => Ok(output),
-            neurust::tool::worker::WorkerOutcome::Failed { kind, message } => {
+            neurust_core::tool::worker::WorkerOutcome::Completed { output } => Ok(output),
+            neurust_core::tool::worker::WorkerOutcome::Failed { kind, message } => {
                 Err(format!("{kind:?}: {message}"))
             }
         }
@@ -447,15 +447,15 @@ impl CapsicumExecutor {
 impl ToolExecutor for CapsicumExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: serde_json::Value,
         capabilities: ToolExecutionCapabilities,
-    ) -> BoxFuture<'a, neurust::Result<ToolOutput>> {
+    ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
         Box::pin(async move {
             match zij_sandbox::worker_sandbox::execution_route(tool.as_ref(), &input) {
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::DaemonService => {
-                    return tool.execute_with_capabilities(context, input, capabilities).await;
+                    return tool.execute(context, input, capabilities).await;
                 }
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::Worker => {}
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::ContainerService => {
@@ -936,7 +936,7 @@ fn open_canonical_directory(path: &Path) -> Result<File, String> {
 }
 
 fn open_external_root(
-    root: &neurust::tool::worker::ExternalWorkspaceRoot,
+    root: &neurust_core::tool::worker::ExternalWorkspaceRoot,
     access: WorkspaceAccess,
 ) -> Result<File, String> {
     let canonical = root
@@ -1173,7 +1173,7 @@ mod tests {
         std::fs::write(&external_file, "approved").expect("external file");
 
         let opened_dir = open_external_root(
-            &neurust::tool::worker::ExternalWorkspaceRoot {
+            &neurust_core::tool::worker::ExternalWorkspaceRoot {
                 origin: external_dir.canonicalize().unwrap(),
                 alias: ".external/docs".into(),
                 exact_file: false,
@@ -1184,7 +1184,7 @@ mod tests {
         assert!(opened_dir.metadata().unwrap().is_dir());
 
         let opened_file = open_external_root(
-            &neurust::tool::worker::ExternalWorkspaceRoot {
+            &neurust_core::tool::worker::ExternalWorkspaceRoot {
                 origin: external_file.canonicalize().unwrap(),
                 alias: ".external/approved.txt".into(),
                 exact_file: true,
@@ -1195,7 +1195,7 @@ mod tests {
         assert!(opened_file.metadata().unwrap().is_file());
         assert!(
             open_external_root(
-                &neurust::tool::worker::ExternalWorkspaceRoot {
+                &neurust_core::tool::worker::ExternalWorkspaceRoot {
                     origin: external_file,
                     alias: ".external/approved.txt".into(),
                     exact_file: false,

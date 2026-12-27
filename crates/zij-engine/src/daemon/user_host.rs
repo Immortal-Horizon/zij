@@ -125,7 +125,7 @@ async fn shutdown_workspace_runtime(runtime: &crate::runtime::Runtime) -> Result
         match bounded_shutdown_stage(
             shutdown_deadline,
             WORKSPACE_SHUTDOWN_STAGE_TIMEOUT,
-            runtime.manager.interrupt(&session.id),
+            runtime.interrupt_session(&session.id),
         )
         .await
         {
@@ -149,6 +149,17 @@ async fn shutdown_workspace_runtime(runtime: &crate::runtime::Runtime) -> Result
     .is_none()
     {
         errors.push("runtime manager exceeded its shutdown deadline".to_owned());
+    }
+
+    if bounded_shutdown_stage(
+        shutdown_deadline,
+        WORKSPACE_SHUTDOWN_STAGE_TIMEOUT,
+        runtime.shell.shutdown(),
+    )
+    .await
+    .is_none()
+    {
+        errors.push("background shell service exceeded its shutdown deadline".to_owned());
     }
 
     for session in runtime.sessions(usize::MAX) {
@@ -186,7 +197,7 @@ async fn shutdown_workspace_runtime(runtime: &crate::runtime::Runtime) -> Result
 /// State and resource ownership for one authenticated OS user. Per-user mode
 /// constructs one host; the system daemon keeps one host per admitted UID.
 pub(super) struct UserHost {
-    pub(super) identity: Arc<neurust::Identity>,
+    pub(super) identity: Arc<neurust_core::Identity>,
     pub(super) owner_uid: Option<u32>,
     pub(super) store: Arc<neurust_store::Store>,
     pub(super) workspace_hosts: WorkspaceHostRegistry,
@@ -287,6 +298,20 @@ impl UserHost {
                     "runtime shutdown exceeded its deadline; continuing sandbox cleanup"
                 );
             }
+            if bounded_shutdown_stage(
+                shutdown_deadline,
+                WORKSPACE_SHUTDOWN_STAGE_TIMEOUT,
+                runtime.shell.shutdown(),
+            )
+            .await
+            .is_none()
+            {
+                tracing::warn!(
+                    target: "zij::daemon",
+                    workspace = %runtime.cwd.display(),
+                    "background shell service exceeded its shutdown deadline"
+                );
+            }
             match bounded_shutdown_stage(
                 shutdown_deadline,
                 WORKSPACE_SHUTDOWN_STAGE_TIMEOUT,
@@ -317,12 +342,12 @@ impl UserHost {
         Self::new_with_identity(Arc::new(zij_config::identity::identity()))
     }
 
-    pub(super) fn new_with_identity(identity: Arc<neurust::Identity>) -> Result<Self, String> {
+    pub(super) fn new_with_identity(identity: Arc<neurust_core::Identity>) -> Result<Self, String> {
         Self::new_with_principal(identity, None)
     }
 
     pub(super) fn new_with_principal(
-        identity: Arc<neurust::Identity>,
+        identity: Arc<neurust_core::Identity>,
         owner_uid: Option<u32>,
     ) -> Result<Self, String> {
         let store = neurust_store::Store::open(&identity.paths().database)
@@ -761,7 +786,7 @@ impl UserHost {
         workspace: &str,
         mode: &str,
         snapshot: Option<zij_config::config_model::ConfigSnapshot>,
-    ) -> Result<neurust::registry::ReloadReport, String> {
+    ) -> Result<neurust_core::registry::ReloadReport, String> {
         let workspace = canonical_workspace_path(workspace)?;
         let gate = self.workspace_hosts.gate_for(&workspace).await;
         let _workspace_gate = gate.read().await;
@@ -871,10 +896,10 @@ impl UserHost {
             let policy_json = run.effective_policy_json.as_deref().ok_or_else(|| {
                 format!("active task run {:?} has no persisted tool policy", run.id)
             })?;
-            let policy: neurust::permission::ToolAccessPolicy = serde_json::from_str(policy_json)
-                .map_err(|error| {
-                format!("active task run {:?} has invalid tool policy: {error}", run.id)
-            })?;
+            let policy: neurust_core::permission::ToolAccessPolicy =
+                serde_json::from_str(policy_json).map_err(|error| {
+                    format!("active task run {:?} has invalid tool policy: {error}", run.id)
+                })?;
             runtime
                 .manager
                 .set_session_tool_access_policy(session_id, Some(policy))

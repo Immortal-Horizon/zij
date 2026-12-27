@@ -327,8 +327,8 @@ fn queue_lists_only_what_is_still_pending() {
         .manager
         .admit(
             &session.id,
-            &neurust::session::PromptInput::new(String::from("second thing")),
-            neurust::log::Delivery::Queue,
+            &neurust_core::session::PromptInput::new(String::from("second thing")),
+            neurust_core::log::Delivery::Queue,
         )
         .expect("admit a pending prompt");
 
@@ -380,10 +380,10 @@ fn compact_refuses_while_a_turn_is_running() {
     // sets it directly is testing a state the app can never be in.
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
-            kind: neurust::bus::kind::SESSION_EXECUTION_STARTED.into(),
+            kind: neurust_core::bus::kind::SESSION_EXECUTION_STARTED.into(),
             session_id: Some(session.id.clone()),
             data: json!({}),
             seq: None,
@@ -431,10 +431,10 @@ fn a_published_toast_reaches_the_status_bar() {
     let mut app = harness.app();
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
-            kind: neurust::bus::kind::TOAST.into(),
+            kind: neurust_core::bus::kind::TOAST.into(),
             // No session: a toast is not about a conversation, which is exactly
             // why it has to be handled before the session filter.
             session_id: None,
@@ -455,10 +455,10 @@ fn an_empty_toast_leaves_the_status_alone() {
     app.status = "something useful".into();
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
-            kind: neurust::bus::kind::TOAST.into(),
+            kind: neurust_core::bus::kind::TOAST.into(),
             session_id: None,
             data: json!({"message": "   "}),
             seq: None,
@@ -498,7 +498,9 @@ fn session_summaries(harness: &support::Harness) -> Vec<zij_client::protocol::Se
 /// struct has a dozen fields, a hand-built one that missed one would be a
 /// different kind of test, and this is the same call the app makes.
 fn make_session(harness: &support::Harness, title: &str) -> neurust_store::Session {
-    let options =
-        neurust::session::CreateOptions { title: Some(title.to_string()), ..Default::default() };
+    let options = neurust_core::session::CreateOptions {
+        title: Some(title.to_string()),
+        ..Default::default()
+    };
     harness.tokio.block_on(harness.engine.manager.create(options)).expect("create a session")
 }

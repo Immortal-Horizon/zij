@@ -15,7 +15,7 @@ mod contrast {
     include!("support/contrast.rs");
 }
 
-use neurust::bus::{Event, kind};
+use neurust_core::bus::{Event, kind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
@@ -270,7 +270,9 @@ fn dismissing_the_form_does_not_answer_it() {
     app.cancel_question(&harness.runtime, &tokio);
     assert!(app.question.is_none(), "Esc left the form on screen");
     assert!(
-        app.status.contains("did not answer") || app.status.contains("already answered"),
+        app.status.contains("did not answer")
+            || app.status.contains("already answered")
+            || app.status.contains("no longer active"),
         "the status does not explain the question outcome: {}",
         app.status
     );

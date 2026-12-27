@@ -581,19 +581,19 @@ fn validate_command_grant(task_id: &str, tool: &str, command: &CommandGrant) -> 
 
 /// Converts a validated task's exact tool/resource grants to Neurust policy.
 #[must_use]
-pub fn tool_access_policy(task: &TaskDefinition) -> neurust::permission::ToolAccessPolicy {
-    neurust::permission::ToolAccessPolicy {
+pub fn tool_access_policy(task: &TaskDefinition) -> neurust_core::permission::ToolAccessPolicy {
+    neurust_core::permission::ToolAccessPolicy {
         tools: task
             .policy
             .tools
             .iter()
-            .map(|grant| neurust::permission::ToolResourceGrant {
+            .map(|grant| neurust_core::permission::ToolResourceGrant {
                 name: grant.name.clone(),
                 resources: grant.resources.clone(),
                 commands: grant
                     .commands
                     .iter()
-                    .map(|command| neurust::permission::CommandGrant {
+                    .map(|command| neurust_core::permission::CommandGrant {
                         executable: command.executable.clone(),
                         args: command.args.clone(),
                     })
@@ -608,7 +608,7 @@ pub fn tool_access_policy(task: &TaskDefinition) -> neurust::permission::ToolAcc
             .tools
             .iter()
             .flat_map(|grant| {
-                grant.egress.iter().map(|egress| neurust::permission::EgressGrant {
+                grant.egress.iter().map(|egress| neurust_core::permission::EgressGrant {
                     tool: grant.name.clone(),
                     host: egress.host.clone(),
                     ports: egress.ports.clone(),
@@ -622,7 +622,7 @@ pub fn tool_access_policy(task: &TaskDefinition) -> neurust::permission::ToolAcc
             .map(|(capability, selection)| {
                 (
                     capability.as_key().to_owned(),
-                    neurust::permission::SandboxSelection {
+                    neurust_core::permission::SandboxSelection {
                         mode: selection.mode.to_neurust(),
                         acknowledged: selection.acknowledged,
                         network_scope: selection
@@ -813,15 +813,12 @@ overdue = "within_grace"
 
     #[test]
     fn readme_scheduled_task_example_matches_the_toml_parser() {
-        let section = include_str!("../../../README.md")
-            .split("## Scheduled tasks\n")
+        let page = include_str!("../../../docs/guide/tasks.html");
+        let example = page
+            .split("<pre><code>")
             .nth(1)
-            .expect("README has a scheduled tasks section");
-        let example = section
-            .split("```toml\n")
-            .nth(1)
-            .and_then(|tail| tail.split("\n```").next())
-            .expect("README has a TOML scheduled task example");
+            .and_then(|tail| tail.split("</code></pre>").next())
+            .expect("scheduled tasks page has a TOML example");
 
         let parsed = parse(example).expect("README task example parses");
         assert_eq!(parsed.tasks.len(), 1);
@@ -920,7 +917,7 @@ overdue = "within_grace"
         );
         let policy = tool_access_policy(&task);
         let selected = policy.sandbox_modes.get("webfetch").expect("webfetch mode propagated");
-        assert_eq!(selected.mode, neurust::permission::SandboxMode::Minimal);
+        assert_eq!(selected.mode, neurust_core::permission::SandboxMode::Minimal);
         assert!(selected.acknowledged);
     }
 

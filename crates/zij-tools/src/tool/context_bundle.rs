@@ -1,8 +1,9 @@
 //! Bounded, source-attributed workspace context bundles.
 
+use crate::tool::ZijToolDefinition;
 use futures_util::future::BoxFuture;
 use neurust_core::error::Result;
-use neurust_core::tool::{Tool, ToolContext, ToolOutput, WorkspacePath, object_schema};
+use neurust_core::tool::{ToolContext, ToolOutput, WorkspacePath, object_schema};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -14,7 +15,7 @@ const MAX_DIAGNOSTICS: usize = 128;
 
 pub struct ContextBundleTool;
 
-impl Tool for ContextBundleTool {
+impl ZijToolDefinition for ContextBundleTool {
     fn name(&self) -> &'static str {
         "context_bundle"
     }

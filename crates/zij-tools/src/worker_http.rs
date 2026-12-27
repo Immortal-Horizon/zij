@@ -106,10 +106,8 @@ async fn worker_http_resource_inner(
         header::{HeaderName, HeaderValue},
     };
     use hyper_util::rt::TokioIo;
-    use neurust_core::tool::worker::{
-        EgressOpenRequest, EgressOpenStatus, PROTOCOL_VERSION, read_egress_open_response,
-        write_egress_open,
-    };
+    use neurust_core::tool::worker::{EgressOpenRequest, EgressOpenStatus, PROTOCOL_VERSION};
+    use neurust_worker::{read_egress_open_response, write_egress_open};
     use std::convert::TryFrom;
     use std::pin::Pin;
 
@@ -314,10 +312,8 @@ async fn worker_http_get_inner(
     use http_body_util::{BodyExt, Full};
     use hyper::{Request, client::conn::http1};
     use hyper_util::rt::TokioIo;
-    use neurust_core::tool::worker::{
-        EgressOpenRequest, EgressOpenStatus, PROTOCOL_VERSION, read_egress_open_response,
-        write_egress_open,
-    };
+    use neurust_core::tool::worker::{EgressOpenRequest, EgressOpenStatus, PROTOCOL_VERSION};
+    use neurust_worker::{read_egress_open_response, write_egress_open};
     use std::convert::TryFrom;
     use std::pin::Pin;
     let current = reqwest::Url::parse(raw_url).map_err(|error| error.to_string())?;
@@ -473,10 +469,8 @@ mod browser_resource_tests {
     use super::*;
     use crate::worker_runtime::{BoxedWorkerBrokerIo, WorkerBrokerConnector};
     use futures_util::future::BoxFuture;
-    use neurust_core::tool::worker::{
-        EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION, read_egress_open,
-        write_egress_open_response,
-    };
+    use neurust_core::tool::worker::{EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION};
+    use neurust_worker::{read_egress_open, write_egress_open_response};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::task::JoinHandle;

@@ -1,8 +1,9 @@
-use neurust::tool::ToolOutput;
-use neurust::tool::worker::{
+use neurust_core::tool::ToolOutput;
+use neurust_core::tool::worker::{
     PROTOCOL_VERSION, WorkerFailureKind, WorkerOutcome, WorkerRequest, WorkerResponse,
-    WorkspaceAccess, read_request, write_response,
+    WorkspaceAccess,
 };
+use neurust_worker::{read_request, write_response};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -81,7 +82,7 @@ async fn run_browser_request(
             "browser worker must not receive workspace access".into(),
         ));
     }
-    if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+    if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
         return Err((WorkerFailureKind::Setup, "browser worker requires an OS sandbox".into()));
     }
     let network_scope = request.capabilities.network_scope.unwrap_or_default();
@@ -172,7 +173,7 @@ async fn run_browser_request(
 
     #[cfg(target_os = "linux")]
     let snapshot = match network_scope {
-        neurust::permission::NetworkScope::BrokeredDestinations => {
+        neurust_core::permission::NetworkScope::BrokeredDestinations => {
             retrieve_with_linux_broker(
                 browser_request,
                 &request.execution_id,
@@ -181,9 +182,9 @@ async fn run_browser_request(
             )
             .await?
         }
-        scope @ (neurust::permission::NetworkScope::DirectPublic
-        | neurust::permission::NetworkScope::PrivateOnly
-        | neurust::permission::NetworkScope::Unrestricted) => {
+        scope @ (neurust_core::permission::NetworkScope::DirectPublic
+        | neurust_core::permission::NetworkScope::PrivateOnly
+        | neurust_core::permission::NetworkScope::Unrestricted) => {
             retrieve_with_linux_direct(browser_request, scope, timeout_ms).await?
         }
     };
@@ -244,16 +245,13 @@ async fn retrieve_with_linux_broker(
     let connector: Arc<dyn WorkerBrokerConnector> =
         Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
     let connector_for_proxy = Arc::clone(&connector);
-    let proxy = neurust::tool::worker::start_socks5_proxy(
-        execution_id.to_owned(),
-        fence_generation,
-        move || {
+    let proxy =
+        neurust_worker::start_socks5_proxy(execution_id.to_owned(), fence_generation, move || {
             let connector = Arc::clone(&connector_for_proxy);
             async move { connector.connect().await }
-        },
-    )
-    .await
-    .map_err(|error| (WorkerFailureKind::Setup, error))?;
+        })
+        .await
+        .map_err(|error| (WorkerFailureKind::Setup, error))?;
     let address = proxy.address();
     let timeout = Duration::from_millis(timeout_ms);
     let retrieved = tokio::task::spawn_blocking(move || {
@@ -269,14 +267,20 @@ async fn retrieve_with_linux_broker(
 #[cfg(target_os = "linux")]
 async fn retrieve_with_linux_direct(
     request: zij_browser::BrowserRequest,
-    scope: neurust::permission::NetworkScope,
+    scope: neurust_core::permission::NetworkScope,
     timeout_ms: u64,
 ) -> Result<zij_browser::PageSnapshot, (WorkerFailureKind, String)> {
     let scope = match scope {
-        neurust::permission::NetworkScope::DirectPublic => zij_browser::NetworkScope::DirectPublic,
-        neurust::permission::NetworkScope::PrivateOnly => zij_browser::NetworkScope::PrivateOnly,
-        neurust::permission::NetworkScope::Unrestricted => zij_browser::NetworkScope::Unrestricted,
-        neurust::permission::NetworkScope::BrokeredDestinations => unreachable!(),
+        neurust_core::permission::NetworkScope::DirectPublic => {
+            zij_browser::NetworkScope::DirectPublic
+        }
+        neurust_core::permission::NetworkScope::PrivateOnly => {
+            zij_browser::NetworkScope::PrivateOnly
+        }
+        neurust_core::permission::NetworkScope::Unrestricted => {
+            zij_browser::NetworkScope::Unrestricted
+        }
+        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
     };
     tokio::task::spawn_blocking(move || {
         let broker =
@@ -320,19 +324,19 @@ async fn retrieve_with_inherited_broker(
 #[cfg(target_os = "linux")]
 async fn raw_request_linux(
     request: ResourceRequest,
-    scope: neurust::permission::NetworkScope,
+    scope: neurust_core::permission::NetworkScope,
     execution_id: &str,
     fence_generation: u64,
     timeout_ms: u64,
 ) -> Result<ResourceResponse, (WorkerFailureKind, String)> {
-    if scope == neurust::permission::NetworkScope::BrokeredDestinations {
+    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
         let host = zij_engine::LinuxWorkerRuntimeHost;
         zij_tools::worker_runtime::WorkerRuntimeHost::prepare_broker_network(&host)
             .map_err(|error| (WorkerFailureKind::Setup, error))?;
         let connector: Arc<dyn WorkerBrokerConnector> =
             Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
         let connector_for_proxy = Arc::clone(&connector);
-        let proxy = neurust::tool::worker::start_socks5_proxy(
+        let proxy = neurust_worker::start_socks5_proxy(
             execution_id.to_owned(),
             fence_generation,
             move || {
@@ -354,10 +358,16 @@ async fn raw_request_linux(
         return result.map_err(|error| (WorkerFailureKind::Tool, error));
     }
     let scope = match scope {
-        neurust::permission::NetworkScope::DirectPublic => zij_browser::NetworkScope::DirectPublic,
-        neurust::permission::NetworkScope::PrivateOnly => zij_browser::NetworkScope::PrivateOnly,
-        neurust::permission::NetworkScope::Unrestricted => zij_browser::NetworkScope::Unrestricted,
-        neurust::permission::NetworkScope::BrokeredDestinations => unreachable!(),
+        neurust_core::permission::NetworkScope::DirectPublic => {
+            zij_browser::NetworkScope::DirectPublic
+        }
+        neurust_core::permission::NetworkScope::PrivateOnly => {
+            zij_browser::NetworkScope::PrivateOnly
+        }
+        neurust_core::permission::NetworkScope::Unrestricted => {
+            zij_browser::NetworkScope::Unrestricted
+        }
+        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
     };
     tokio::task::spawn_blocking(move || {
         let mut broker =
@@ -372,20 +382,26 @@ async fn raw_request_linux(
 #[cfg(windows)]
 async fn retrieve_with_windows_scope(
     request: zij_browser::BrowserRequest,
-    scope: neurust::permission::NetworkScope,
+    scope: neurust_core::permission::NetworkScope,
     execution_id: &str,
     fence_generation: u64,
     timeout_ms: u64,
 ) -> Result<zij_browser::PageSnapshot, (WorkerFailureKind, String)> {
-    if scope == neurust::permission::NetworkScope::BrokeredDestinations {
+    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
         return retrieve_with_inherited_broker(request, execution_id, fence_generation, timeout_ms)
             .await;
     }
     let scope = match scope {
-        neurust::permission::NetworkScope::DirectPublic => zij_browser::NetworkScope::DirectPublic,
-        neurust::permission::NetworkScope::PrivateOnly => zij_browser::NetworkScope::PrivateOnly,
-        neurust::permission::NetworkScope::Unrestricted => zij_browser::NetworkScope::Unrestricted,
-        neurust::permission::NetworkScope::BrokeredDestinations => unreachable!(),
+        neurust_core::permission::NetworkScope::DirectPublic => {
+            zij_browser::NetworkScope::DirectPublic
+        }
+        neurust_core::permission::NetworkScope::PrivateOnly => {
+            zij_browser::NetworkScope::PrivateOnly
+        }
+        neurust_core::permission::NetworkScope::Unrestricted => {
+            zij_browser::NetworkScope::Unrestricted
+        }
+        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
     };
     tokio::task::spawn_blocking(move || {
         let broker =
@@ -400,12 +416,12 @@ async fn retrieve_with_windows_scope(
 #[cfg(windows)]
 async fn raw_request_windows(
     request: ResourceRequest,
-    scope: neurust::permission::NetworkScope,
+    scope: neurust_core::permission::NetworkScope,
     execution_id: &str,
     fence_generation: u64,
     timeout_ms: u64,
 ) -> Result<ResourceResponse, (WorkerFailureKind, String)> {
-    if scope == neurust::permission::NetworkScope::BrokeredDestinations {
+    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
         let connector: Arc<dyn WorkerBrokerConnector> =
             Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
         let egress = zij_tools::worker_http::WorkerHttpEgress::new(
@@ -431,10 +447,16 @@ async fn raw_request_windows(
         .map_err(|error| (WorkerFailureKind::Tool, error));
     }
     let scope = match scope {
-        neurust::permission::NetworkScope::DirectPublic => zij_browser::NetworkScope::DirectPublic,
-        neurust::permission::NetworkScope::PrivateOnly => zij_browser::NetworkScope::PrivateOnly,
-        neurust::permission::NetworkScope::Unrestricted => zij_browser::NetworkScope::Unrestricted,
-        neurust::permission::NetworkScope::BrokeredDestinations => unreachable!(),
+        neurust_core::permission::NetworkScope::DirectPublic => {
+            zij_browser::NetworkScope::DirectPublic
+        }
+        neurust_core::permission::NetworkScope::PrivateOnly => {
+            zij_browser::NetworkScope::PrivateOnly
+        }
+        neurust_core::permission::NetworkScope::Unrestricted => {
+            zij_browser::NetworkScope::Unrestricted
+        }
+        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
     };
     tokio::task::spawn_blocking(move || {
         let mut broker =

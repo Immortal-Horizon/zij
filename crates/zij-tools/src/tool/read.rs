@@ -1,6 +1,8 @@
 //! `read`: print a file with line numbers, or list a directory.
 
-use super::{Tool, ToolContext, ToolOutput, display_path, object_schema, ok, resolve_path};
+use super::{
+    ToolContext, ToolOutput, ZijToolDefinition, display_path, object_schema, ok, resolve_path,
+};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
 use serde_json::{Value, json};
@@ -13,7 +15,11 @@ const DEFAULT_DIR_LIMIT: usize = 400;
 
 pub struct ReadTool;
 
-impl Tool for ReadTool {
+impl ZijToolDefinition for ReadTool {
+    fn can_read_spilled_attachments(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "read"
     }
@@ -80,6 +86,22 @@ impl Tool for ReadTool {
     ) -> BoxFuture<'a, Result<ToolOutput>> {
         Box::pin(async move {
             let path = super::required_param("read", &input, "path")?;
+            if path.starts_with("zij-output://") {
+                let store = ctx.output_store.as_ref().ok_or_else(|| {
+                    Error::tool("read", "retained output is unavailable to this tool call")
+                })?;
+                let text = store
+                    .read(&ctx.session_id, &path)
+                    .map_err(|error| Error::tool("read", error))?
+                    .ok_or_else(|| {
+                        Error::tool("read", "retained output was not found or expired")
+                    })?;
+                return Ok(ToolOutput {
+                    text,
+                    attachments: Vec::new(),
+                    metadata: json!({"kind": "retained_tool_output", "reference": path}),
+                });
+            }
             let resolved = resolve_path(&ctx.cwd, ctx.identity.paths().home(), &path);
             let relative = display_path(&ctx.workspace_root, &resolved);
 
@@ -209,14 +231,17 @@ fn attachment_for(
 ) -> Option<super::Attachment> {
     let media_type = kind.media_type()?;
     if kind.is_binary() && (kind.is_image() || kind.is_pdf()) {
-        use neurust_core::base64_lite::encode_base64;
+        use base64::Engine as _;
         Some(super::Attachment {
             kind: if kind.is_image() {
                 super::AttachmentKind::Image
             } else {
                 super::AttachmentKind::File
             },
-            uri: format!("data:{media_type};base64,{}", encode_base64(bytes)),
+            uri: format!(
+                "data:{media_type};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            ),
             media_type: media_type.to_string(),
             name: path.file_name().map(|name| name.to_string_lossy().to_string()),
         })
@@ -459,11 +484,11 @@ pub(crate) mod tests {
         let root = cwd.to_path_buf();
         let context = ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_1".to_string(),
             message_id: "msg_1".to_string(),
             call_id: "call_1".to_string(),

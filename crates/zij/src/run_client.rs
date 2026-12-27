@@ -26,9 +26,9 @@ pub async fn run(
             input.continue_last = false;
         }
         if input.session.is_none() {
-            input.new_session_id.get_or_insert_with(neurust::id::session);
+            input.new_session_id.get_or_insert_with(neurust_core::id::session);
         }
-        input.submission_id.get_or_insert_with(neurust::id::inbox);
+        input.submission_id.get_or_insert_with(neurust_core::id::inbox);
     }
     let client_config = Some(client_snapshot(workspace)?);
     let mut session_id = input.session.clone().or_else(|| input.new_session_id.clone());

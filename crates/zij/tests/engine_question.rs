@@ -11,12 +11,12 @@ use std::fmt::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
-use neurust::bus::{Bus, kind};
-use neurust::interaction::{Interaction, Outcome};
-use neurust::permission::{Mode, Permissions};
-use neurust::provider::registry::Registry;
-use neurust::session::{CreateOptions, PromptInput, SessionManager};
-use neurust::{Catalog, Config};
+use neurust_core::bus::{Bus, kind};
+use neurust_core::interaction::{Interaction, Outcome};
+use neurust_core::permission::{Mode, Permissions};
+use neurust_core::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_core::{Catalog, Config};
+use neurust_providers::provider::registry::Registry;
 use neurust_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -166,7 +166,7 @@ struct Harness {
 fn harness(url: &str) -> Harness {
     // A named provider rather than a `provider/model@url` suffix: the Anthropic
     // dialect requires an auth header, and a bare base_url does not add one.
-    let provider = neurust::config::ProviderConfig {
+    let provider = neurust_core::config::ProviderConfig {
         api: Some("anthropic".to_string()),
         base_url: Some(url.to_string()),
         ..Default::default()
@@ -187,22 +187,18 @@ fn harness(url: &str) -> Harness {
         "/w",
         Mode::AutoAccept,
         bus.clone(),
-        storage.state().clone(),
+        storage.permissions().clone(),
     ));
     let manager = SessionManager::new(
         Arc::clone(&config),
         Arc::clone(&storage),
         bus.clone(),
-        Arc::new(Registry::build(
-            &config,
-            Catalog::bundled(),
-            &neurust::identity::Identity::anonymous(),
-        )),
+        Arc::new(Registry::build(&config.provider_settings(), Catalog::bundled(), "zij-test/2")),
         Arc::new(zij_tools::builtin()),
         permissions,
         std::path::PathBuf::from("/w"),
         std::path::PathBuf::from("/w"),
-        std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
     );
     let chat = Arc::clone(&manager.interaction);
     chat.set_answerable(true);

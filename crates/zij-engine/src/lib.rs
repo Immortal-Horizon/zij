@@ -37,6 +37,7 @@ pub mod run_service;
 pub mod runtime;
 pub mod scheduled_tasks;
 mod shell_policy;
+mod tool_output_store;
 /// Contracts used by the one-shot Servo browser worker.
 pub use zij_browser as browser;
 #[cfg(any(unix, test))]

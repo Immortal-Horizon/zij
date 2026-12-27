@@ -1,6 +1,6 @@
 //! Regression guards for security findings from the October 2026 review.
 
-use neurust::shell::{Job, Outcome};
+use neurust_shell::{Job, Outcome};
 
 fn job() -> Job {
     Job {

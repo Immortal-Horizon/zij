@@ -6,12 +6,24 @@
 //! the model can see is the Phase-3 defect again: code that looks finished and
 //! does nothing.
 
-use neurust::agent::Agent;
-use neurust::tool::{Tool, ToolContext};
+use neurust_core::agent::Agent;
+use neurust_core::tool::ToolContext;
+use neurust_core::workspace::WorkspaceContextProvider;
 use std::path::{Path, PathBuf};
+use zij_tools::tool::ZijToolDefinition;
 
-fn environment(dir: &Path) -> neurust::prompt::Environment<'_> {
-    neurust::prompt::Environment {
+fn discover_skills(root: &Path) -> Vec<neurust_core::skill::Skill> {
+    neurust_workspace::FilesystemWorkspaceContext.discover_skills(
+        root,
+        root,
+        &neurust_core::identity::Identity::anonymous(),
+        &[],
+        None,
+    )
+}
+
+fn environment(dir: &Path) -> neurust_core::prompt::Environment<'_> {
+    neurust_core::prompt::Environment {
         cwd: dir,
         workspace_root: dir,
         platform: "test",
@@ -26,19 +38,19 @@ fn environment(dir: &Path) -> neurust::prompt::Environment<'_> {
 fn context(dir: &Path) -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         session_id: "ses_test".into(),
         message_id: "msg_test".into(),
         call_id: "call_1".into(),
         agent: Agent::fallback(),
         cwd: dir.to_path_buf(),
         workspace_root: dir.to_path_buf(),
-        bus: neurust::bus::Bus::new(8),
+        bus: neurust_core::bus::Bus::new(8),
         permissions: None,
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
     }
 }
 
@@ -72,20 +84,16 @@ async fn a_discovered_skill_is_offered_and_loadable() {
     release_skill(dir.path());
 
     // The same discovery the session runtime uses.
-    let skills = neurust::session::discover_skills(
-        dir.path(),
-        dir.path(),
-        &neurust::identity::Identity::anonymous(),
-    );
+    let skills = discover_skills(dir.path());
     assert!(!skills.is_empty(), "the skill should have been discovered");
 
     let agent = Agent::fallback();
-    let prompt = neurust::prompt::system(
+    let prompt = neurust_core::prompt::system(
         &agent,
         &[],
         &environment(dir.path()),
         &skills,
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     );
 
     assert!(prompt.text().contains("# Skills"), "no skills section");
@@ -116,17 +124,13 @@ async fn a_discovered_skill_is_offered_and_loadable() {
 fn an_unused_skill_body_is_not_in_the_prompt() {
     let dir = tempfile::tempdir().unwrap();
     release_skill(dir.path());
-    let skills = neurust::session::discover_skills(
-        dir.path(),
-        dir.path(),
-        &neurust::identity::Identity::anonymous(),
-    );
-    let prompt = neurust::prompt::system(
+    let skills = discover_skills(dir.path());
+    let prompt = neurust_core::prompt::system(
         &Agent::fallback(),
         &[],
         &environment(dir.path()),
         &skills,
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     );
     assert!(
         !prompt.text().contains("Bump the version before tagging."),
@@ -140,16 +144,12 @@ fn the_prompt_does_not_grow_with_the_number_of_skills() {
     let dir = tempfile::tempdir().unwrap();
     release_skill(dir.path());
     let agent = Agent::fallback();
-    let one = neurust::prompt::system(
+    let one = neurust_core::prompt::system(
         &agent,
         &[],
         &environment(dir.path()),
-        &neurust::session::discover_skills(
-            dir.path(),
-            dir.path(),
-            &neurust::identity::Identity::anonymous(),
-        ),
-        &neurust::identity::Identity::anonymous(),
+        &discover_skills(dir.path()),
+        &neurust_core::identity::Identity::anonymous(),
     );
 
     for index in 0..20 {
@@ -160,16 +160,12 @@ fn the_prompt_does_not_grow_with_the_number_of_skills() {
             &"detailed guidance that costs a great deal to send. ".repeat(40),
         );
     }
-    let twenty_one = neurust::prompt::system(
+    let twenty_one = neurust_core::prompt::system(
         &agent,
         &[],
         &environment(dir.path()),
-        &neurust::session::discover_skills(
-            dir.path(),
-            dir.path(),
-            &neurust::identity::Identity::anonymous(),
-        ),
-        &neurust::identity::Identity::anonymous(),
+        &discover_skills(dir.path()),
+        &neurust_core::identity::Identity::anonymous(),
     );
 
     // 20 skills × ~1.8 KiB of body would be ~36 KiB inline. A catalog line each
@@ -197,17 +193,13 @@ fn autoinvoke_false_keeps_the_body_in_the_prompt() {
         "+++\ndescription = 'Deploy'\nautoinvoke = false",
         "Run the pipeline.",
     );
-    let skills = neurust::session::discover_skills(
-        dir.path(),
-        dir.path(),
-        &neurust::identity::Identity::anonymous(),
-    );
-    let prompt = neurust::prompt::system(
+    let skills = discover_skills(dir.path());
+    let prompt = neurust_core::prompt::system(
         &Agent::fallback(),
         &[],
         &environment(dir.path()),
         &skills,
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     );
     assert!(prompt.text().contains("Run the pipeline."), "{prompt}");
 }
@@ -217,18 +209,14 @@ fn autoinvoke_false_keeps_the_body_in_the_prompt() {
 #[test]
 fn no_skills_on_disk_means_no_section() {
     let dir = tempfile::tempdir().unwrap();
-    let skills = neurust::session::discover_skills(
-        dir.path(),
-        dir.path(),
-        &neurust::identity::Identity::anonymous(),
-    );
+    let skills = discover_skills(dir.path());
     assert!(skills.is_empty());
-    let prompt = neurust::prompt::system(
+    let prompt = neurust_core::prompt::system(
         &Agent::fallback(),
         &[],
         &environment(dir.path()),
         &[],
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     );
     assert!(!prompt.text().contains("# Skills"), "{prompt}");
 }
@@ -240,13 +228,10 @@ fn no_skills_on_disk_means_no_section() {
 fn naming_a_skill_in_the_message_injects_it() {
     let dir = tempfile::tempdir().unwrap();
     release_skill(dir.path());
-    let skills = neurust::session::discover_skills(
-        dir.path(),
-        dir.path(),
-        &neurust::identity::Identity::anonymous(),
-    );
+    let skills = discover_skills(dir.path());
 
-    let (text, found) = neurust::skill::resolve_mentions("ship it with @release please", &skills);
+    let (text, found) =
+        neurust_core::skill::resolve_mentions("ship it with @release please", &skills);
     assert_eq!(found.matched, vec!["release".to_string()]);
     assert!(text.contains("Bump the version before tagging."), "{text}");
     assert!(text.contains("@release"), "the user must still see what they typed: {text}");

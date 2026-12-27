@@ -489,10 +489,8 @@ mod tests {
     #[tokio::test]
     async fn worker_search_uses_the_scoped_broker_stream_without_redirecting() {
         use futures_util::future::BoxFuture;
-        use neurust_core::tool::worker::{
-            EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION, read_egress_open,
-            write_egress_open_response,
-        };
+        use neurust_core::tool::worker::{EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION};
+        use neurust_worker::{read_egress_open, write_egress_open_response};
         use std::sync::{Arc, Mutex};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

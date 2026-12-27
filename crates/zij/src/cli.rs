@@ -1,7 +1,7 @@
 //! CLI command tree.
 
 use clap::{Parser, Subcommand, ValueEnum};
-use neurust::permission::Mode;
+use neurust_core::permission::Mode;
 use std::path::PathBuf;
 use zij_config::extensions::ExtensionResourceKind;
 use zij_engine::runtime::FrontEnd;
@@ -773,24 +773,11 @@ impl Cli {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use clap::Parser;
     /// use zij::cli::Cli;
     /// use zij_engine::runtime::FrontEnd;
-    /// use neurust::permission::Mode;
     ///
-    /// assert!(matches!(Cli::parse_from(["zij"]).front_end(), FrontEnd::Terminal));
-    /// assert!(matches!(Cli::parse_from(["zij", "tui"]).front_end(), FrontEnd::Terminal));
-    ///
-    /// // A headless run denies by default: nobody is there to answer a
-    /// // permission prompt.
-    /// assert!(matches!(
-    ///     Cli::parse_from(["zij", "run"]).front_end(),
-    ///     FrontEnd::Headless(Mode::DenyAll)
-    /// ));
-    /// assert!(matches!(
-    ///     Cli::parse_from(["zij", "run", "--auto"]).front_end(),
-    ///     FrontEnd::Headless(Mode::AutoAccept)
-    /// ));
+    /// let cli = Cli { command: None, directory: ".".into() };
+    /// assert!(matches!(cli.front_end(), FrontEnd::Terminal));
     /// # Ok(())
     /// # }
     /// ```
@@ -994,6 +981,21 @@ pub enum ShareFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_end_defaults_to_terminal_and_keeps_headless_policy_explicit() {
+        let default = Cli::try_parse_from(["zij"]).unwrap();
+        assert_eq!(default.front_end(), FrontEnd::Terminal);
+
+        let tui = Cli::try_parse_from(["zij", "tui"]).unwrap();
+        assert_eq!(tui.front_end(), FrontEnd::Terminal);
+
+        let headless = Cli::try_parse_from(["zij", "run"]).unwrap();
+        assert_eq!(headless.front_end(), FrontEnd::Headless(Mode::DenyAll));
+
+        let automatic = Cli::try_parse_from(["zij", "run", "--auto"]).unwrap();
+        assert_eq!(automatic.front_end(), FrontEnd::Headless(Mode::AutoAccept));
+    }
 
     #[test]
     fn project_init_is_an_interactive_command() {

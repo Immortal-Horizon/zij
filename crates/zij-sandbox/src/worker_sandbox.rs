@@ -2,9 +2,9 @@
 //!
 //! Workspace grants, execution routing, and resource limits shared by the
 //! platform sandbox services.
-use neurust::tool::worker::WorkspaceAccess;
-use neurust::tool::{
-    ApprovedExternalPath, Tool, ToolContext, ToolExecutionCapabilities,
+use neurust_core::tool::worker::WorkspaceAccess;
+use neurust_core::tool::{
+    ApprovedExternalPath, ToolContext, ToolExecutionCapabilities, ToolRegistration,
     worker::HardlinkWriteApproval,
 };
 use std::path::{Path, PathBuf};
@@ -119,7 +119,7 @@ pub struct ContainerWorkspacePlan {
 /// Rescan every admitted write root before a worker starts and require the
 /// exact file identities captured during permission admission.
 pub fn verify_hardlink_write_snapshot(
-    tool: &dyn Tool,
+    tool: &ToolRegistration,
     context: &ToolContext,
     input: &serde_json::Value,
     capabilities: &ToolExecutionCapabilities,
@@ -129,7 +129,7 @@ pub fn verify_hardlink_write_snapshot(
         .iter()
         .map(|path| path.host_path.clone())
         .collect::<Vec<_>>();
-    let current = neurust::tool::worker::hardlinked_write_approval_snapshot(
+    let current = neurust_core::tool::worker::hardlinked_write_approval_snapshot(
         tool,
         context,
         input,
@@ -167,14 +167,14 @@ mod tests {
     fn write_capability_requires_the_admitted_hardlink_snapshot() {
         let admitted = HardlinkWriteApproval {
             path: PathBuf::from("src/data.txt"),
-            identity: neurust::tool::worker::HardlinkFileIdentity {
+            identity: neurust_core::tool::worker::HardlinkFileIdentity {
                 device: 1,
                 inode: 2,
                 link_count: 2,
             },
         };
         let replaced = HardlinkWriteApproval {
-            identity: neurust::tool::worker::HardlinkFileIdentity {
+            identity: neurust_core::tool::worker::HardlinkFileIdentity {
                 inode: 3,
                 ..admitted.identity.clone()
             },
@@ -316,7 +316,7 @@ fn copy_formatter_workspace(source_root: &Path, scratch_root: &Path) -> Result<(
                 })?;
                 copy_directory(source_root, &path, scratch_root)?;
             } else if file_type.is_file()
-                && !neurust::tool::worker::is_sensitive_workspace_file(source_root, &path)
+                && !neurust_core::tool::worker::is_sensitive_workspace_file(source_root, &path)
             {
                 let resolved = path.canonicalize().map_err(|error| {
                     format!(
@@ -376,7 +376,7 @@ impl WorkspaceGrant {
 
     pub fn external_workspace_roots(
         &self,
-    ) -> Result<Vec<neurust::tool::worker::ExternalWorkspaceRoot>, String> {
+    ) -> Result<Vec<neurust_core::tool::worker::ExternalWorkspaceRoot>, String> {
         let mut roots = Vec::with_capacity(self.external_files.len());
         for grant in &self.external_files {
             let metadata = std::fs::metadata(&grant.source_path)
@@ -384,7 +384,7 @@ impl WorkspaceGrant {
             let Ok(alias) = grant.mount_path.strip_prefix("/workspace") else {
                 continue;
             };
-            roots.push(neurust::tool::worker::ExternalWorkspaceRoot {
+            roots.push(neurust_core::tool::worker::ExternalWorkspaceRoot {
                 origin: grant.source_path.clone(),
                 alias: alias.to_path_buf(),
                 exact_file: metadata.is_file(),
@@ -463,10 +463,10 @@ impl WorkspaceGrant {
                 )
             })?;
             if !resolved.is_file()
-                || !(neurust::tool::worker::is_sensitive_workspace_file(
+                || !(neurust_core::tool::worker::is_sensitive_workspace_file(
                     &root,
                     &root.join(approved),
-                ) || neurust::tool::worker::sensitive_workspace_path(approved))
+                ) || neurust_core::tool::worker::sensitive_workspace_path(approved))
                 || !sensitive_files
                     .iter()
                     .any(|mount| mount.path == Path::new("/workspace").join(relative))
@@ -503,7 +503,7 @@ impl WorkspaceGrant {
             .canonicalize()
             .map_err(|error| format!("cannot resolve formatter workspace: {error}"))?;
         let target = normalized_workspace_file(&root, target, "formatter target")?;
-        if neurust::tool::worker::is_sensitive_workspace_file(&root, &root.join(&target)) {
+        if neurust_core::tool::worker::is_sensitive_workspace_file(&root, &root.join(&target)) {
             return Err("formatter target is a protected secret file".to_owned());
         }
 
@@ -519,7 +519,7 @@ impl WorkspaceGrant {
         }
         let target_bytes = std::fs::read(scratch.path().join(&target))
             .map_err(|error| format!("cannot read formatter target from scratch: {error}"))?;
-        let bom = target_bytes.starts_with(&neurust::util::bom::BYTES);
+        let bom = target_bytes.starts_with(&[0xef, 0xbb, 0xbf]);
 
         let grant = Self {
             root: Some(scratch.path().to_path_buf()),
@@ -659,7 +659,7 @@ fn sensitive_workspace_mounts(
             scan_roots.push((grant.source_path.clone(), grant.mount_path.clone()));
         } else if grant.source_path.is_file()
             && grant.mount_path.starts_with(Path::new("/workspace"))
-            && neurust::tool::worker::is_sensitive_workspace_file(
+            && neurust_core::tool::worker::is_sensitive_workspace_file(
                 grant.source_path.parent().unwrap_or(Path::new("/")),
                 &grant.source_path,
             )
@@ -699,7 +699,7 @@ fn sensitive_workspace_mounts(
                 let mount_path = mount_root.join(relative);
                 if metadata.file_type().is_symlink() {
                     let lexical_sensitive =
-                        neurust::tool::worker::sensitive_workspace_path(relative);
+                        neurust_core::tool::worker::sensitive_workspace_path(relative);
                     let Ok(resolved) = path.canonicalize() else {
                         if lexical_sensitive {
                             return Err(format!(
@@ -711,7 +711,7 @@ fn sensitive_workspace_mounts(
                     };
                     let sensitive = lexical_sensitive
                         || scan_roots.iter().any(|(candidate_root, _)| {
-                            neurust::tool::worker::is_sensitive_workspace_file(
+                            neurust_core::tool::worker::is_sensitive_workspace_file(
                                 candidate_root,
                                 &resolved,
                             )
@@ -741,7 +741,7 @@ fn sensitive_workspace_mounts(
                     }
                     continue;
                 }
-                let sensitive = neurust::tool::worker::sensitive_workspace_path(relative);
+                let sensitive = neurust_core::tool::worker::sensitive_workspace_path(relative);
                 if metadata.is_dir() {
                     stack.push((path.clone(), depth + 1));
                 }
@@ -893,14 +893,14 @@ pub enum ToolExecutionRoute {
     Reject,
 }
 
-pub fn execution_route(tool: &dyn Tool, input: &serde_json::Value) -> ToolExecutionRoute {
+pub fn execution_route(tool: &ToolRegistration, input: &serde_json::Value) -> ToolExecutionRoute {
     if tool.container_run_request(input).is_some() {
         ToolExecutionRoute::ContainerService
     } else if tool.runs_in_daemon_for_input(input) {
         ToolExecutionRoute::DaemonService
     } else if tool.worker_spec().is_some() {
         ToolExecutionRoute::Worker
-    } else if tool.runs_in_daemon() {
+    } else if tool.runs_in_daemon_for_input(input) {
         ToolExecutionRoute::DaemonService
     } else {
         ToolExecutionRoute::Reject

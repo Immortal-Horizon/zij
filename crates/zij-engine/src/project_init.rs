@@ -1,7 +1,7 @@
 //! Text-only project analysis for the interactive `zij init` command.
 
 use futures_util::StreamExt;
-use neurust::provider::{
+use neurust_providers::provider::{
     ChatRequest, FinishReason, Role, StreamEvent, SystemBlock, ToolChoice, WireContent, WireMessage,
 };
 use std::path::Path;
@@ -16,10 +16,11 @@ pub use zij_tools::project_manifest::{ProjectManifest, scan_manifest};
 /// the model. The caller is responsible for showing the draft and obtaining
 /// confirmation before writing it.
 pub async fn generate(runtime: &crate::runtime::Runtime) -> Result<String, String> {
+    let provider_settings = runtime.config.provider_settings();
     let model = runtime
         .manager
         .providers
-        .default_model(&runtime.manager.config)
+        .default_model(&provider_settings)
         .ok_or_else(|| "configure a default model before running `zij init`".to_owned())?;
     let evidence = project_evidence(&runtime.cwd)?;
     let request = ChatRequest {

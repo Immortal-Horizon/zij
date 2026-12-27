@@ -22,8 +22,8 @@ GitHub Pages is configured to publish the `docs/` directory from `dev`.
   scheduled tasks, tools, project context, integrations, security, Linux and
   FreeBSD service installation, architecture, and troubleshooting guides.
 - `schema/` contains user/workspace and system-policy references plus versioned
-  JSON Schema downloads. The `picogent.dev` schema identifiers are retained
-  because they are part of the existing schema contract.
+  JSON Schema downloads. Schema identifiers and configuration examples use the
+  GitHub Pages origin at `https://immortal-horizon.github.io/zij/`.
 - `assets/site.js` contains the local search index. Add a search entry when a
   page or important section is added.
 - `assets/site.css` and `assets/partow.css` contain the site styles and tokens.

@@ -4,8 +4,8 @@
 //! and pins hostname resolution to the addresses the daemon checked. It does
 //! not provide the private transport, byte relay, or OS network isolation.
 
-use neurust::permission::ToolAccessPolicy;
-use neurust::tool::NetworkDestination;
+use neurust_core::permission::ToolAccessPolicy;
+use neurust_core::tool::NetworkDestination;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -88,9 +88,8 @@ pub async fn serve_connection<C>(
 where
     C: AsyncRead + AsyncWrite + Unpin,
 {
-    use neurust::tool::worker::{
-        EgressOpenResponse, EgressOpenStatus, read_egress_open, write_egress_open_response,
-    };
+    use neurust_core::tool::worker::{EgressOpenResponse, EgressOpenStatus};
+    use neurust_worker::{read_egress_open, write_egress_open_response};
 
     let request = read_egress_open(&mut channel).await?;
     if request.execution_id != execution.execution_id
@@ -113,7 +112,7 @@ where
     let status =
         if remote.is_some() { EgressOpenStatus::Connected } else { EgressOpenStatus::Denied };
     let response = EgressOpenResponse {
-        protocol: neurust::tool::worker::PROTOCOL_VERSION,
+        protocol: neurust_core::tool::worker::PROTOCOL_VERSION,
         execution_id: request.execution_id.clone(),
         fence_generation: request.fence_generation,
         request_id: request.request_id.clone(),
@@ -222,7 +221,7 @@ fn is_allowed_hostname_ipv4(ip: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neurust::permission::EgressGrant;
+    use neurust_core::permission::EgressGrant;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn policy(host: &str) -> ToolAccessPolicy {
@@ -325,10 +324,8 @@ mod tests {
 
     #[tokio::test]
     async fn private_channel_opens_only_the_daemon_granted_tool_and_relays_bytes() {
-        use neurust::tool::worker::{
-            EgressOpenRequest, EgressOpenStatus, PROTOCOL_VERSION, read_egress_open_response,
-            write_egress_open,
-        };
+        use neurust_core::tool::worker::{EgressOpenRequest, EgressOpenStatus, PROTOCOL_VERSION};
+        use neurust_worker::{read_egress_open_response, write_egress_open};
         use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
         let echo_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -394,7 +391,8 @@ mod tests {
 
     #[tokio::test]
     async fn expired_grant_fence_is_rejected_before_network_access() {
-        use neurust::tool::worker::{EgressOpenRequest, PROTOCOL_VERSION, write_egress_open};
+        use neurust_core::tool::worker::{EgressOpenRequest, PROTOCOL_VERSION};
+        use neurust_worker::write_egress_open;
         use tokio::io::duplex;
 
         let task_policy = policy("127.0.0.1");

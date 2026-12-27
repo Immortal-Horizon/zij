@@ -18,15 +18,15 @@
 //! That a session can be created, a prompt admitted, and a transcript read
 //! back — with an implementation that keeps nothing.
 
-use neurust::log::Storage;
-use neurust::memory::Memory;
-use neurust::session::{CreateOptions, PromptInput};
+use neurust_core::log::Storage;
+use neurust_core::memory::Memory;
+use neurust_core::session::{CreateOptions, PromptInput};
 use std::sync::Arc;
 
 /// A runtime over an implementation that persists nothing.
 fn memory() -> (Arc<Memory>, Arc<Storage>) {
     let memory = Arc::new(Memory::new());
-    let storage = neurust::memory::storage(&memory);
+    let storage = neurust_core::memory::storage(&memory);
     (memory, storage)
 }
 
@@ -38,31 +38,31 @@ fn memory() -> (Arc<Memory>, Arc<Storage>) {
 #[tokio::test]
 async fn a_session_runs_with_nothing_persisted() {
     let (_memory, storage) = memory();
-    let bus = neurust::Bus::new(64);
+    let bus = neurust_core::Bus::new(64);
 
     // A manager over the memory. The store is one of the four ports, and the
     // memory is the implementation.
-    let manager = neurust::session::SessionManager::new(
-        Arc::new(neurust::Config::default()),
+    let manager = neurust_core::session::SessionManager::new(
+        Arc::new(neurust_core::Config::default()),
         Arc::clone(&storage),
         bus.clone(),
-        Arc::new(neurust::provider::registry::Registry::build(
-            &neurust::Config::default(),
-            neurust::Catalog::bundled(),
-            &neurust::Identity::anonymous(),
+        Arc::new(neurust_providers::provider::registry::Registry::build(
+            &neurust_core::Config::default().provider_settings(),
+            neurust_core::Catalog::bundled(),
+            "zij-test/2",
         )),
         Arc::new(zij_tools::builtin()),
-        Arc::new(neurust::Permissions::new(
-            &neurust::Config::default(),
+        Arc::new(neurust_core::Permissions::new(
+            &neurust_core::Config::default(),
             "prj_memory",
             "/w",
-            neurust::permission::Mode::DenyAll,
+            neurust_core::permission::Mode::DenyAll,
             bus.clone(),
-            storage.state().clone(),
+            storage.permissions().clone(),
         )),
         std::path::PathBuf::from("/w"),
         std::path::PathBuf::from("/w"),
-        Arc::new(neurust::Identity::anonymous()),
+        Arc::new(neurust_core::Identity::anonymous()),
     );
 
     let session = manager.create(CreateOptions::default()).await.expect("a session");
@@ -90,11 +90,11 @@ async fn a_session_runs_with_nothing_persisted() {
 /// with no log cannot make it.
 #[test]
 fn a_bus_with_no_log_is_not_durable() {
-    let bus = neurust::Bus::new(8);
+    let bus = neurust_core::Bus::new(8);
     assert!(!bus.is_durable(), "a bus with no log must not claim to be durable");
 
     let (_memory, storage) = memory();
-    let bus = neurust::Bus::with_log(8, storage.log().clone());
+    let bus = neurust_core::Bus::with_log(8, storage.log().clone());
     assert!(bus.is_durable(), "a bus with a log is durable");
 }
 
@@ -103,11 +103,11 @@ fn a_bus_with_no_log_is_not_durable() {
 fn the_in_memory_log_holds_what_was_written() {
     let (_memory, storage) = memory();
     let log = storage.log();
-    log.append("ses_memory", neurust::bus::kind::SESSION_CREATED, "{}")
+    log.append("ses_memory", neurust_core::bus::kind::SESSION_CREATED, "{}")
         .expect("a fact is appended");
     assert_eq!(log.cursor("ses_memory").expect("a cursor"), 1);
     assert_eq!(
-        log.count_of_kind("ses_memory", neurust::bus::kind::SESSION_CREATED).expect("a count"),
+        log.count_of_kind("ses_memory", neurust_core::bus::kind::SESSION_CREATED).expect("a count"),
         1
     );
 }

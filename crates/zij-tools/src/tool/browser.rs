@@ -1,8 +1,9 @@
+use crate::tool::ZijToolDefinition;
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
 use neurust_core::tool::worker::{DefaultResourceLimits, WorkerSpec, WorkspaceAccess};
 use neurust_core::tool::{
-    EgressPolicyScope, NetworkAccess, Tool, ToolContext, ToolOutput, object_schema,
+    EgressPolicyScope, NetworkAccess, ToolContext, ToolOutput, object_schema,
 };
 use serde_json::{Value, json};
 
@@ -11,7 +12,7 @@ const MAX_TOOL_TEXT_BYTES: usize = 1024 * 1024;
 
 pub struct BrowserTool;
 
-impl Tool for BrowserTool {
+impl ZijToolDefinition for BrowserTool {
     fn name(&self) -> &'static str {
         "browser"
     }

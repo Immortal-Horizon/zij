@@ -1,16 +1,16 @@
-use neurust_core::tool::{Tool, ToolContext};
 use serde_json::json;
 use std::fs;
+use zij_tools::tool::{ToolContext, ZijToolDefinition};
 use zij_tools::tool::{glob::GlobTool, grep::GrepTool, read::ReadTool};
 
 fn context(root: &std::path::Path) -> ToolContext {
     ToolContext {
         workspace_fs: None,
+        output_store: None,
         identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_secret_test".into(),
         message_id: "msg_secret_test".into(),
         call_id: "call_secret_test".into(),

@@ -1323,7 +1323,13 @@ mod tests {
         }
 
         let found =
-            neurust_core::instructions::discover_in_workspace(fs.as_ref(), &workspace, &identity);
+            neurust_core::workspace::WorkspaceContextProvider::discover_project_instructions(
+                &neurust_workspace::FilesystemWorkspaceContext,
+                &workspace,
+                &workspace,
+                &identity,
+                Some(fs.as_ref()),
+            );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].content, "workspace rules");
 
@@ -1331,7 +1337,13 @@ mod tests {
         std::os::unix::fs::symlink("../AGENTS.md", workspace.join("AGENTS.md"))
             .expect("external instruction link");
         let found =
-            neurust_core::instructions::discover_in_workspace(fs.as_ref(), &workspace, &identity);
+            neurust_core::workspace::WorkspaceContextProvider::discover_project_instructions(
+                &neurust_workspace::FilesystemWorkspaceContext,
+                &workspace,
+                &workspace,
+                &identity,
+                Some(fs.as_ref()),
+            );
         assert!(found.is_empty(), "parent instructions are outside the workspace capability");
     }
 

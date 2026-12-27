@@ -15,26 +15,27 @@
 //! the model reasoning about a repository state it cannot see, and the tool
 //! result that tells it so is a single word.
 
-use neurust::tool::{Tool, ToolContext};
+use neurust_core::tool::ToolContext;
 use serde_json::json;
 use std::path::Path;
+use zij_tools::tool::ZijToolDefinition;
 use zij_tools::tool::patch::PatchTool;
 
 fn ctx(cwd: &Path) -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".to_string(),
         message_id: "msg_1".to_string(),
         call_id: "call_1".to_string(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: cwd.to_path_buf(),
         workspace_root: cwd.to_path_buf(),
-        bus: neurust::bus::Bus::new(8),
+        bus: neurust_core::bus::Bus::new(8),
         permissions: None,
     }
 }

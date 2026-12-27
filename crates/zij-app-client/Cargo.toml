@@ -8,7 +8,8 @@ repository.workspace = true
 description = "Zij Agent application client built on the standalone daemon IPC SDK"
 
 [dependencies]
-neurust.workspace = true
+neurust-core.workspace = true
+neurust-shell.workspace = true
 zij-client.workspace = true
 zij-config.workspace = true
 zij-protocol.workspace = true

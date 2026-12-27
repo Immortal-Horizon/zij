@@ -18,10 +18,11 @@
 //! formatter as a failed edit would teach the model to retry a write that
 //! succeeded, which is worse than a file that needs formatting.
 
-use neurust::tool::{Tool, ToolContext};
+use neurust_core::tool::ToolContext;
 use serde_json::json;
 use std::path::Path;
 use std::path::PathBuf;
+use zij_tools::tool::ZijToolDefinition;
 use zij_tools::tool::edit::EditTool;
 use zij_tools::tool::formatter::{self, Config, Entry};
 use zij_tools::tool::write::WriteTool;
@@ -29,18 +30,18 @@ use zij_tools::tool::write::WriteTool;
 fn ctx(cwd: &Path) -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".to_string(),
         message_id: "msg_1".to_string(),
         call_id: "call_1".to_string(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: cwd.to_path_buf(),
         workspace_root: cwd.to_path_buf(),
-        bus: neurust::bus::Bus::new(8),
+        bus: neurust_core::bus::Bus::new(8),
         permissions: None,
     }
 }

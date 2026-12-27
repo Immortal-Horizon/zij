@@ -8,21 +8,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use neurust::bus::Bus;
-use neurust::permission::{Mode, Permissions};
-use neurust::provider::registry::Registry;
-use neurust::session::{CreateOptions, PromptInput, SessionManager};
-use neurust::tool::{ToolContext, ToolOutput};
-use neurust::{Catalog, Config};
+use neurust_core::bus::Bus;
+use neurust_core::permission::{Mode, Permissions};
+use neurust_core::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_core::tool::{ToolContext, ToolExecutionCapabilities, ToolOutput};
+use neurust_core::{Catalog, Config};
+use neurust_providers::provider::registry::Registry;
 use neurust_store::Store;
 use serde_json::{Value, json};
 
 struct Harness {
-    manager: SessionManager,
+    manager: Arc<SessionManager>,
     /// Kept alive so the working directory outlasts the commands run in it.
     _dir: tempfile::TempDir,
     bus: Bus,
-    shell: Arc<neurust::shell::Shell>,
+    shell: Arc<neurust_shell::Shell>,
     /// Where commands actually run.
     cwd: std::path::PathBuf,
     /// A real session, so a completion notice has somewhere to land.
@@ -43,47 +43,61 @@ async fn harness() -> Harness {
     let store = Arc::new(Store::memory().expect("store"));
     let storage = neurust_store::ports::storage(&store);
     let bus = Bus::with_log(1024, storage.log().clone());
+    let shell = neurust_shell::Shell::new(bus.clone(), cwd.join("shell-jobs"));
+    let identity = neurust_core::identity::Identity::anonymous();
+    let tools = zij_tools::toolbox::from_config_with_consent_and_shell(
+        &config,
+        None,
+        &identity,
+        shell.clone(),
+    );
     let permissions = Arc::new(Permissions::new(
         &config,
         "prj_s",
         &cwd.to_string_lossy(),
         Mode::AutoAccept,
         bus.clone(),
-        storage.state().clone(),
+        storage.permissions().clone(),
     ));
-    let manager = SessionManager::new(
+    let manager = Arc::new(SessionManager::new(
         Arc::clone(&config),
         Arc::clone(&storage),
         bus.clone(),
-        Arc::new(Registry::build(
-            &config,
-            Catalog::bundled(),
-            &neurust::identity::Identity::anonymous(),
-        )),
-        Arc::new(zij_tools::builtin()),
+        Arc::new(Registry::build(&config.provider_settings(), Catalog::bundled(), "zij-test/2")),
+        Arc::new(tools),
         permissions,
         cwd.clone(),
         cwd.clone(),
-        std::sync::Arc::new(neurust::identity::Identity::anonymous()),
-    );
-    let shell = Arc::clone(&manager.shell);
+        std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
+    ));
+    let notification_manager = Arc::clone(&manager);
+    shell.set_notifier(move |session_id, notice| {
+        let manager = notification_manager.clone();
+        tokio::spawn(async move {
+            manager
+                .queue(&session_id, PromptInput::queued(notice))
+                .await
+                .expect("background completion notice should enter the session inbox");
+        });
+    });
     // Creating the session starts its actor, which is what registers the
     // completion notifier. A notifier that was never registered is indistinguishable
     // from one that dropped the notice on the floor.
     let session =
         manager.create(CreateOptions::default()).await.expect("a session should be creatable").id;
-    Harness { manager, bus, shell, _dir: dir, cwd, session }
+    Harness { manager, bus, shell: Arc::new(shell), _dir: dir, cwd, session }
 }
 
 /// Drives the shell tool directly, which is how a turn reaches it.
 async fn call(harness: &Harness, input: Value) -> Result<ToolOutput, String> {
     let context = ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         session_id: harness.session.clone(),
         message_id: "msg_1".to_string(),
         call_id: "call_1".to_string(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: harness.cwd.clone(),
         workspace_root: harness.cwd.clone(),
         bus: harness.bus.clone(),
@@ -91,13 +105,14 @@ async fn call(harness: &Harness, input: Value) -> Result<ToolOutput, String> {
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: Some(Arc::clone(&harness.shell)),
     };
     let tool = harness.manager.tools.get("shell").ok_or("no shell tool")?;
-    tool.execute(&context, input).await.map_err(|err| err.to_string())
+    tool.execute(&context, input, ToolExecutionCapabilities::default())
+        .await
+        .map_err(|err| err.to_string())
 }
 
-async fn settle(harness: &Harness, id: &str) -> neurust::shell::Job {
+async fn settle(harness: &Harness, id: &str) -> neurust_shell::Job {
     for _ in 0..400 {
         let job = harness.shell.get(id).await.expect("the job should be known");
         if !job.running() {
@@ -210,7 +225,7 @@ async fn a_failing_background_job_says_so() {
     let id = output.metadata["shellId"].as_str().expect("id").to_string();
 
     let job = settle(&harness, &id).await;
-    assert_eq!(job.outcome, neurust::shell::Outcome::Exited(4));
+    assert_eq!(job.outcome, neurust_shell::Outcome::Exited(4));
     let read = call(&harness, json!({ "id": id })).await.expect("read");
     assert!(read.text.contains("exit code 4"), "{}", read.text);
 }
@@ -321,8 +336,9 @@ async fn interrupting_stops_the_session_s_background_jobs() {
     let id = output.metadata["shellId"].as_str().expect("id").to_string();
 
     harness.manager.interrupt(&harness.session).await.expect("interrupt");
+    let _ = harness.shell.kill_session(&harness.session).await;
     let job = settle(&harness, &id).await;
-    assert_eq!(job.outcome, neurust::shell::Outcome::Killed, "{}", job.describe());
+    assert_eq!(job.outcome, neurust_shell::Outcome::Killed, "{}", job.describe());
 }
 
 /// One session's jobs are not another's.

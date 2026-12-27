@@ -93,10 +93,10 @@ fn all_colours(buffer: &ratatui::buffer::Buffer) -> Vec<ratatui::style::Color> {
 fn started(harness: &support::Harness, app: &mut App, session: &str) {
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_start".into(),
             created: 0,
-            kind: neurust::bus::kind::SESSION_EXECUTION_STARTED.into(),
+            kind: neurust_core::bus::kind::SESSION_EXECUTION_STARTED.into(),
             session_id: Some(session.into()),
             data: json!({}),
             seq: None,
@@ -108,10 +108,10 @@ fn started(harness: &support::Harness, app: &mut App, session: &str) {
 fn ended(harness: &support::Harness, app: &mut App, session: &str) {
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_end".into(),
             created: 0,
-            kind: neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED.into(),
+            kind: neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED.into(),
             session_id: Some(session.into()),
             data: json!({}),
             seq: None,
@@ -123,10 +123,10 @@ fn ended(harness: &support::Harness, app: &mut App, session: &str) {
 fn toast(harness: &support::Harness, app: &mut App, message: &str) {
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_toast".into(),
             created: 0,
-            kind: neurust::bus::kind::TOAST.into(),
+            kind: neurust_core::bus::kind::TOAST.into(),
             session_id: None,
             data: json!({ "message": message }),
             seq: None,

@@ -144,7 +144,7 @@ async fn serve_proxies(
                         let broker = UnixStream::connect(BROKER_SOCKET)
                             .await
                             .map_err(|error| format!("cannot connect to egress broker: {error}"))?;
-                        neurust::tool::worker::serve_socks5_connection(
+                        neurust_worker::serve_socks5_connection(
                             client, broker, &execution_id, fence_generation,
                         ).await
                     });
@@ -158,7 +158,7 @@ async fn serve_proxies(
                         let broker = UnixStream::connect(BROKER_SOCKET)
                             .await
                             .map_err(|error| format!("cannot connect to egress broker: {error}"))?;
-                        neurust::tool::worker::serve_http_proxy_connection(
+                        neurust_worker::serve_http_proxy_connection(
                             client, broker, &execution_id, fence_generation,
                         ).await
                     });

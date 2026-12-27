@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use neurust::tool::{
+use neurust_core::tool::{
     WorkspaceDirEntry, WorkspaceEntryKind, WorkspaceFs, WorkspaceMetadata, WorkspacePath,
 };
 use serde::{Deserialize, Serialize};
@@ -641,7 +641,7 @@ mod tests {
         let filesystem = zij_tools::tool::open_workspace_fs(
             &origin,
             &origin,
-            neurust::tool::worker::WorkspaceAccess::TargetWrite,
+            neurust_core::tool::worker::WorkspaceAccess::TargetWrite,
             Some(WorkspacePath::new("allowed.txt").expect("target path")),
             Vec::new(),
             Vec::new(),

@@ -18,7 +18,7 @@
 //! discovery roots, never the model. There is nothing for a workspace boundary
 //! to check.
 
-use crate::tool::{Tool, ToolContext, ToolOutput, object_schema, required_param};
+use crate::tool::{ToolContext, ToolOutput, ZijToolDefinition, object_schema, required_param};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
 use neurust_core::skill::Skill;
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 pub struct SkillTool {
     /// A plain `Vec`, not an `Arc`: the registry already holds the tool itself
-    /// behind an `Arc<dyn Tool>`, so a second one here is a refcount over a
+    /// behind an `Arc<ToolRegistration>`, so a second one here is a refcount over a
     /// buffer nobody mutates.
     skills: Vec<Skill>,
 }
@@ -48,7 +48,7 @@ impl SkillTool {
     }
 }
 
-impl Tool for SkillTool {
+impl ZijToolDefinition for SkillTool {
     fn name(&self) -> &'static str {
         "skill"
     }
@@ -147,6 +147,7 @@ mod tests {
     fn context(dir: &Path) -> ToolContext {
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             session_id: "ses_test".into(),
             message_id: "msg_test".into(),
@@ -159,7 +160,6 @@ mod tests {
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
         }
     }
 
@@ -254,7 +254,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_catalogued_skill_is_loadable() {
-        use crate::tool::Tool;
+        use crate::tool::ZijToolDefinition;
         let dir = tempfile::tempdir().unwrap();
         for name in ["alpha", "beta"] {
             std::fs::create_dir_all(dir.path().join(name)).unwrap();
@@ -264,10 +264,19 @@ mod tests {
             )
             .unwrap();
         }
-        let skills = neurust_core::skill::load(dir.path());
+        let identity = neurust_core::identity::Identity::anonymous();
+        let skills = neurust_core::workspace::WorkspaceContextProvider::discover_skills(
+            &neurust_workspace::FilesystemWorkspaceContext,
+            dir.path(),
+            dir.path(),
+            &identity,
+            &[],
+            None,
+        );
         let tool = crate::tool::skill::SkillTool::new(skills.clone());
         let ctx = neurust_core::tool::ToolContext {
             workspace_fs: None,
+            output_store: None,
             session_id: "ses_1".to_string(),
             message_id: "msg_1".to_string(),
             call_id: "call_1".to_string(),
@@ -279,7 +288,6 @@ mod tests {
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             identity: std::sync::Arc::new(neurust_core::Identity::anonymous()),
         };
         for skill in &skills {

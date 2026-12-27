@@ -5,12 +5,12 @@
 //! invisible in the session list, a revert that runs while a turn is in flight,
 //! a rename that the actor's stale copy silently undoes at the end of the turn.
 
-use neurust::Bus;
-use neurust::catalog::Catalog;
-use neurust::config::Config;
-use neurust::permission::{Mode, Permissions};
-use neurust::provider::registry::Registry;
-use neurust::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_core::Bus;
+use neurust_core::catalog::Catalog;
+use neurust_core::config::Config;
+use neurust_core::permission::{Mode, Permissions};
+use neurust_core::session::{CreateOptions, PromptInput, SessionManager};
+use neurust_providers::provider::registry::Registry;
 use neurust_store::Session;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -120,14 +120,15 @@ impl Mock {
 fn config_for(url: &str) -> Config {
     let mut config = Config::default();
     config.model = Some("mock/test-model".to_string());
-    config.permissions = neurust::config::PermissionSpec(vec![neurust::config::PermissionRule {
-        action: "*".to_string(),
-        resource: "*".to_string(),
-        effect: neurust::config::Effect::Allow,
-    }]);
+    config.permissions =
+        neurust_core::config::PermissionSpec(vec![neurust_core::config::PermissionRule {
+            action: "*".to_string(),
+            resource: "*".to_string(),
+            effect: neurust_core::config::Effect::Allow,
+        }]);
     config.provider.insert(
         "mock".to_string(),
-        neurust::config::ProviderConfig {
+        neurust_core::config::ProviderConfig {
             api: Some("anthropic".to_string()),
             base_url: Some(url.to_string()),
             ..Default::default()
@@ -147,7 +148,7 @@ fn manager(
     workspace: &std::path::Path,
 ) -> (SessionManager, Bus, Arc<neurust_store::Store>) {
     let catalog = Catalog::bundled().clone();
-    let registry = Registry::build(&config, &catalog, &neurust::identity::Identity::anonymous());
+    let registry = Registry::build(&config.provider_settings(), &catalog, "zij-test/2");
     let store = Arc::new(neurust_store::Store::memory().unwrap());
     let storage = neurust_store::ports::storage(&store);
     let bus = Bus::with_log(1024, storage.log().clone());
@@ -157,7 +158,7 @@ fn manager(
         &workspace.to_string_lossy(),
         Mode::DenyAll,
         bus.clone(),
-        storage.state().clone(),
+        storage.permissions().clone(),
     ));
     (
         SessionManager::new(
@@ -169,8 +170,9 @@ fn manager(
             permissions,
             workspace.to_path_buf(),
             workspace.to_path_buf(),
-            std::sync::Arc::new(neurust::identity::Identity::anonymous()),
-        ),
+            std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
+        )
+        .with_workspace_context_provider(Arc::new(neurust_workspace::FilesystemWorkspaceContext)),
         bus,
         store,
     )
@@ -478,11 +480,11 @@ async fn a_revert_resets_the_instruction_epoch() {
     let (manager, bus, store) = manager(config_for(&mock.url), dir.path());
 
     let (session, _) = converse(&manager, &bus, &store, 1).await;
-    let before = neurust::instructions::epoch(&session.id, store.as_ref()).unwrap();
+    let before = neurust_core::instructions::epoch(&session.id, store.as_ref()).unwrap();
     assert!(!before.initial_blob_ids.is_empty(), "the fixture recorded no instructions");
 
     manager.revert(&session.id, None).await.unwrap();
-    let after = neurust::instructions::epoch(&session.id, store.as_ref()).unwrap();
+    let after = neurust_core::instructions::epoch(&session.id, store.as_ref()).unwrap();
     assert!(after.initial_blob_ids.is_empty(), "a revert kept the instruction baseline");
     assert!(after.updated_blob_ids.is_empty());
 }

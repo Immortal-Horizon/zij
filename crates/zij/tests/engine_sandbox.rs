@@ -1,26 +1,27 @@
 //! The sandbox tool builds a closed request for Zij Agent's host container route.
 
-use neurust::config::SandboxConfig;
-use neurust::tool::{Tool, ToolContext};
+use neurust_core::config::SandboxConfig;
+use neurust_core::tool::ToolContext;
 use serde_json::json;
 use std::path::Path;
+use zij_tools::tool::ZijToolDefinition;
 use zij_tools::tool::sandbox::SandboxTool;
 
 fn context(dir: &Path) -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".into(),
         message_id: "msg_1".into(),
         call_id: "call_1".into(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: dir.to_path_buf(),
         workspace_root: dir.to_path_buf(),
-        bus: neurust::Bus::new(8),
+        bus: neurust_core::Bus::new(8),
         permissions: None,
     }
 }

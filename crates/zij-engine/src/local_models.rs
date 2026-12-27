@@ -1,6 +1,6 @@
 //! Bounded discovery for explicitly configured loopback OpenAI-compatible APIs.
 
-use neurust::config::Config;
+use neurust_core::config::Config;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

@@ -94,10 +94,12 @@ pub(super) async fn execute_claimed_task(
         }
     };
     let policy = match claim.run.effective_policy_json.as_deref() {
-        Some(json) => match serde_json::from_str::<neurust::permission::ToolAccessPolicy>(json) {
-            Ok(policy) => policy,
-            Err(error) => return fail(format!("task run policy snapshot is invalid: {error}")),
-        },
+        Some(json) => {
+            match serde_json::from_str::<neurust_core::permission::ToolAccessPolicy>(json) {
+                Ok(policy) => policy,
+                Err(error) => return fail(format!("task run policy snapshot is invalid: {error}")),
+            }
+        }
         None => crate::scheduled_tasks::tool_access_policy(&task),
     };
     let session_id =
@@ -114,12 +116,12 @@ pub(super) async fn execute_claimed_task(
         }
         Ok(None) => match runtime
             .manager
-            .create(neurust::session::CreateOptions {
+            .create(neurust_core::session::CreateOptions {
                 id: Some(session_id.clone()),
                 title: Some(format!("Scheduled task {}", task.id)),
                 agent: task.agent.clone(),
                 model: task.model.clone(),
-                permission_mode: Some(neurust::permission::Mode::AutoAccept),
+                permission_mode: Some(neurust_core::permission::Mode::AutoAccept),
                 ..Default::default()
             })
             .await
@@ -214,17 +216,17 @@ pub(super) async fn execute_claimed_task(
         }
     }
 
-    let prompt = neurust::session::PromptInput {
+    let prompt = neurust_core::session::PromptInput {
         id: Some(inbox_id.clone()),
         text: task.prompt.clone(),
         agent: task.agent.clone(),
-        delivery: neurust::log::Delivery::Queue,
-        permission_mode: Some(neurust::permission::Mode::AutoAccept),
+        delivery: neurust_core::log::Delivery::Queue,
+        permission_mode: Some(neurust_core::permission::Mode::AutoAccept),
         policy_generation: Some(claim.run.generation),
         ..Default::default()
     };
     let admission = match run_service
-        .admit(&session.id, prompt, Some(neurust::permission::Mode::AutoAccept))
+        .admit(&session.id, prompt, Some(neurust_core::permission::Mode::AutoAccept))
         .await
     {
         Ok(admission) => admission,
@@ -329,9 +331,9 @@ fn task_lease_loss_outcome(
 fn is_terminal_execution_event(kind: &str) -> bool {
     matches!(
         kind,
-        neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED
-            | neurust::bus::kind::SESSION_EXECUTION_FAILED
-            | neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED
+        neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED
+            | neurust_core::bus::kind::SESSION_EXECUTION_FAILED
+            | neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED
     )
 }
 
@@ -339,8 +341,8 @@ pub(super) fn recovered_task_outcome(kind: &str) -> neurust_store::scheduled_tas
     use neurust_store::scheduled_tasks::RunState;
 
     match kind {
-        neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED => RunState::Succeeded,
-        neurust::bus::kind::SESSION_EXECUTION_FAILED => RunState::Failed,
+        neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED => RunState::Succeeded,
+        neurust_core::bus::kind::SESSION_EXECUTION_FAILED => RunState::Failed,
         // An interrupted execution may already have produced external effects.
         // Replaying its prompt would turn an uncertain outcome into a duplicate.
         _ => RunState::OutcomeUnknown,
@@ -355,8 +357,8 @@ pub(super) fn task_terminal_result(
 
     let error = data.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
     match kind {
-        neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED => (RunState::Succeeded, None),
-        neurust::bus::kind::SESSION_EXECUTION_FAILED => (RunState::Failed, error),
+        neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED => (RunState::Succeeded, None),
+        neurust_core::bus::kind::SESSION_EXECUTION_FAILED => (RunState::Failed, error),
         _ => (
             RunState::OutcomeUnknown,
             Some(error.unwrap_or_else(|| {
@@ -381,7 +383,7 @@ pub(super) fn shutdown_task_outcome(
 }
 
 fn recovered_delivered_task_outcome(
-    events: &[neurust::log::Event],
+    events: &[neurust_core::log::Event],
     delivered_at: i64,
 ) -> Option<(neurust_store::scheduled_tasks::RunState, Option<String>)> {
     let event = events.iter().rev().find(|event| {
@@ -402,8 +404,8 @@ mod tests {
     use super::{recovered_delivered_task_outcome, task_lease_loss_outcome};
     use neurust_store::scheduled_tasks::{Definition, Run, RunState};
 
-    fn terminal(seq: i64, created_at: i64, kind: &str) -> neurust::log::Event {
-        neurust::log::Event {
+    fn terminal(seq: i64, created_at: i64, kind: &str) -> neurust_core::log::Event {
+        neurust_core::log::Event {
             id: format!("event-{seq}"),
             aggregate_id: "session-stable".to_owned(),
             seq,
@@ -416,8 +418,8 @@ mod tests {
     #[test]
     fn recovery_ignores_a_previous_occurrence_terminal_on_a_stable_session() {
         let events = [
-            terminal(1, 900, neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED),
-            terminal(2, 1_100, neurust::bus::kind::SESSION_EXECUTION_FAILED),
+            terminal(1, 900, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED),
+            terminal(2, 1_100, neurust_core::bus::kind::SESSION_EXECUTION_FAILED),
         ];
 
         let (outcome, _) = recovered_delivered_task_outcome(&events, 1_000).expect("matching run");
@@ -427,14 +429,14 @@ mod tests {
 
     #[test]
     fn recovery_does_not_infer_success_from_a_terminal_before_delivery() {
-        let events = [terminal(1, 900, neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED)];
+        let events = [terminal(1, 900, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED)];
 
         assert!(recovered_delivered_task_outcome(&events, 1_000).is_none());
     }
 
     #[test]
     fn recovery_treats_same_millisecond_terminal_as_uncertain() {
-        let events = [terminal(1, 1_000, neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED)];
+        let events = [terminal(1, 1_000, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED)];
 
         assert!(recovered_delivered_task_outcome(&events, 1_000).is_none());
     }

@@ -1,6 +1,10 @@
 mod tests {
     use super::*;
-    use neurust::tool::{ApprovedExternalPath, Tool};
+    use neurust_core::tool::{
+        ApprovedExternalPath, Tool, ToolExecution, ToolRegistration, ToolContext, ToolOutput,
+    };
+    use futures_util::future::BoxFuture;
+    use std::sync::Arc;
 
     #[test]
     fn cleanup_failures_are_retained_with_the_original_worker_error() {
@@ -172,13 +176,15 @@ mod tests {
     }
 
     struct RouteFixture {
-        worker: Option<neurust::tool::worker::WorkerSpec>,
+        worker: Option<neurust_core::tool::worker::WorkerSpec>,
         container_service: bool,
         daemon_service: bool,
         daemon_for_flagged_input: bool,
     }
 
-    impl Tool for RouteFixture {
+    struct RouteTool;
+
+    impl Tool for RouteTool {
         fn name(&self) -> &'static str {
             "route_fixture"
         }
@@ -187,16 +193,30 @@ mod tests {
             "execution route fixture"
         }
 
-        fn worker_spec(&self) -> Option<neurust::tool::worker::WorkerSpec> {
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _context: &'a ToolContext,
+            _input: serde_json::Value,
+        ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
+            Box::pin(async { Ok(ToolOutput::default()) })
+        }
+    }
+
+    impl ToolExecution for RouteFixture {
+        fn worker_spec(&self) -> Option<neurust_core::tool::worker::WorkerSpec> {
             self.worker.clone()
         }
 
         fn container_run_request(
             &self,
             _input: &serde_json::Value,
-        ) -> Option<Result<neurust::tool::ContainerRunRequest, String>> {
+        ) -> Option<Result<neurust_core::tool::ContainerRunRequest, String>> {
             self.container_service.then(|| {
-                Ok(neurust::tool::ContainerRunRequest {
+                Ok(neurust_core::tool::ContainerRunRequest {
                     image:
                         "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                             .into(),
@@ -221,36 +241,27 @@ mod tests {
                 || (self.daemon_for_flagged_input
                     && input.get("daemonRead").and_then(serde_json::Value::as_bool) == Some(true))
         }
+    }
 
-        fn schema(&self) -> serde_json::Value {
-            serde_json::json!({"type": "object"})
-        }
-
-        fn execute<'a>(
-            &'a self,
-            _context: &'a neurust::tool::ToolContext,
-            _input: serde_json::Value,
-        ) -> futures_util::future::BoxFuture<'a, neurust::Result<neurust::tool::ToolOutput>>
-        {
-            Box::pin(async { Ok(neurust::tool::ToolOutput::default()) })
-        }
+    fn route_registration(fixture: RouteFixture) -> ToolRegistration {
+        ToolRegistration::new(Arc::new(RouteTool)).with_execution(Arc::new(fixture))
     }
 
     #[test]
     fn only_explicit_daemon_services_can_bypass_the_worker() {
-        let ordinary = RouteFixture {
+        let ordinary = route_registration(RouteFixture {
             worker: None,
             container_service: false,
             daemon_service: false,
             daemon_for_flagged_input: false,
-        };
-        let question = RouteFixture {
+        });
+        let question = route_registration(RouteFixture {
             worker: None,
             container_service: false,
             daemon_service: true,
             daemon_for_flagged_input: false,
-        };
-        let worker = RouteFixture {
+        });
+        let worker = route_registration(RouteFixture {
             worker: Some(zij_tools::worker::spec(
                 zij_tools::worker::READ,
                 serde_json::Value::Null,
@@ -264,8 +275,8 @@ mod tests {
             container_service: false,
             daemon_service: false,
             daemon_for_flagged_input: false,
-        };
-        let dynamic = RouteFixture {
+        });
+        let dynamic = route_registration(RouteFixture {
             worker: Some(zij_tools::worker::spec(
                 zij_tools::worker::READ,
                 serde_json::Value::Null,
@@ -279,8 +290,8 @@ mod tests {
             container_service: false,
             daemon_service: false,
             daemon_for_flagged_input: true,
-        };
-        let dual_contract = RouteFixture {
+        });
+        let dual_contract = route_registration(RouteFixture {
             worker: Some(zij_tools::worker::spec(
                 zij_tools::worker::READ,
                 serde_json::Value::Null,
@@ -294,8 +305,8 @@ mod tests {
             container_service: true,
             daemon_service: false,
             daemon_for_flagged_input: true,
-        };
-        let websearch = RouteFixture {
+        });
+        let websearch = route_registration(RouteFixture {
             worker: Some(zij_tools::worker::spec(
                 zij_tools::worker::WEBSEARCH,
                 serde_json::to_value(zij_tools::worker::WebSearchWorkerConfig {
@@ -314,7 +325,7 @@ mod tests {
             container_service: false,
             daemon_service: false,
             daemon_for_flagged_input: false,
-        };
+        });
 
         let input = serde_json::Value::Null;
         assert_eq!(execution_route(&ordinary, &input), ToolExecutionRoute::Reject);
@@ -334,7 +345,9 @@ mod tests {
 
     #[test]
     fn preloaded_skill_lookup_uses_the_bounded_daemon_service_route() {
-        let skill = zij_tools::tool::skill::SkillTool::new(Vec::new());
+        let skill = zij_tools::tool::registration(Arc::new(zij_tools::tool::skill::SkillTool::new(
+            Vec::new(),
+        )));
         assert_eq!(
             execution_route(&skill, &serde_json::json!({"id": "release"})),
             ToolExecutionRoute::DaemonService
@@ -343,7 +356,9 @@ mod tests {
 
     #[test]
     fn container_sandbox_tool_uses_a_distinct_runtime_service_route() {
-        let sandbox = zij_tools::tool::sandbox::SandboxTool::default();
+        let sandbox = zij_tools::tool::registration(Arc::new(
+            zij_tools::tool::sandbox::SandboxTool::default(),
+        ));
         for input in [
             serde_json::json!({"code": "print(1)"}),
             serde_json::json!({"code": "print(1)", "network": true}),

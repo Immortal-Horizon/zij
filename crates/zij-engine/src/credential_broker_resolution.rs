@@ -3,12 +3,12 @@ use std::path::Path;
 use zij_config::{config_model::ConfigWalk, credential_store::Backend};
 
 pub(crate) async fn resolve_provider_secrets_with_broker(
-    mut config: neurust::config::Config,
+    mut config: neurust_core::config::Config,
     backend: Backend,
     config_walk: &ConfigWalk,
     workspace: &Path,
     broker: &BrokerClient,
-) -> Result<neurust::config::Config, String> {
+) -> Result<neurust_core::config::Config, String> {
     if backend == Backend::Config {
         return Ok(config);
     }
@@ -87,10 +87,10 @@ mod tests {
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir: config_dir.clone(),
                 data_dir: root.path().join("data"),
@@ -123,7 +123,7 @@ mod tests {
             &workspace,
         )
         .unwrap();
-        let config: neurust::config::Config =
+        let config: neurust_core::config::Config =
             toml::from_str("[provider.sample]\napi_key = ''\n[provider.sample.headers]").unwrap();
 
         let (broker, commands, stopped) = BrokerClient::channel();

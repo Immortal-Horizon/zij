@@ -39,7 +39,7 @@ fn id_in(dir: &Path, session_id: &str, fingerprint: &str) -> Result<String, Stri
         return read_id(&path);
     }
 
-    let id = neurust::id::inbox();
+    let id = neurust_core::id::inbox();
     let temporary = dir.join(format!("{}.tmp", id));
     let mut file = OpenOptions::new()
         .write(true)

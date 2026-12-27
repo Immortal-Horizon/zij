@@ -38,7 +38,7 @@ pub(crate) struct WrappedFormatterConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WrappedShellConfig {
-    pub config: neurust_core::config::ShellConfig,
+    pub config: neurust_shell::ShellConfig,
 }
 
 #[derive(Deserialize)]
@@ -63,7 +63,7 @@ pub fn spec(
     workspace: WorkspaceAccess,
     memory_bytes: u64,
     process_count: u32,
-    output_bytes: u32,
+    output_bytes: usize,
     default_timeout_ms: u64,
     max_timeout_ms: u64,
 ) -> WorkerSpec {
@@ -78,7 +78,11 @@ pub fn spec(
         id,
         config,
         workspace,
-        DefaultResourceLimits { memory_bytes, process_count, output_bytes },
+        DefaultResourceLimits {
+            memory_bytes,
+            process_count,
+            output_bytes: u32::try_from(output_bytes).unwrap_or(u32::MAX),
+        },
         default_timeout_ms,
         max_timeout_ms,
     )

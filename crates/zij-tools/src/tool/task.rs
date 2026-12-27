@@ -1,6 +1,6 @@
 //! The `task` tool: run a scoped job in a child session and hand back the answer.
 
-use super::{Tool, ToolContext, required_param};
+use super::{ToolContext, ZijToolDefinition, required_param};
 use crate::tool::ToolOutput as Output;
 use futures_util::future::BoxFuture;
 use futures_util::future::join_all;
@@ -33,7 +33,11 @@ struct WorkflowOutcome {
 
 pub struct TaskTool;
 
-impl Tool for TaskTool {
+impl ZijToolDefinition for TaskTool {
+    fn capabilities(&self) -> Vec<neurust_core::tool::ToolCapability> {
+        vec![neurust_core::tool::ToolCapability::Delegation]
+    }
+
     fn name(&self) -> &'static str {
         "task"
     }
@@ -626,9 +630,9 @@ mod tests {
         let bus = neurust_core::bus::Bus::with_log(8, storage.log().clone());
         let identity = Arc::new(neurust_core::identity::Identity::anonymous());
         let providers = Arc::new(neurust_providers::provider::registry::Registry::build(
-            &config,
+            &config.provider_settings(),
             neurust_core::catalog::Catalog::bundled(),
-            &identity,
+            &identity.user_agent(),
         ));
         let cwd = dir.to_path_buf();
         let permissions = Arc::new(neurust_core::permission::Permissions::new(
@@ -637,7 +641,7 @@ mod tests {
             &dir.to_string_lossy(),
             neurust_core::permission::Mode::DenyAll,
             bus.clone(),
-            storage.state().clone(),
+            storage.permissions().clone(),
         ));
         neurust_core::session::SessionManager::new(
             Arc::new(config),
@@ -658,6 +662,7 @@ mod tests {
     #[test]
     fn the_schema_marks_both_required_fields() {
         assert!(TaskTool.runs_in_daemon());
+        assert_eq!(TaskTool.capabilities(), vec![neurust_core::tool::ToolCapability::Delegation]);
         let schema = TaskTool.schema();
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
@@ -803,11 +808,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_test".into(),
             message_id: "msg_test".into(),
             call_id: "call_1".into(),

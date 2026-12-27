@@ -9,9 +9,12 @@ repository.workspace = true
 
 [dependencies]
 neurust-core.workspace = true
+neurust-worker.workspace = true
 neurust-store.workspace = true
+neurust-shell.workspace = true
 zij-protocol.workspace = true
 bytes = "1"
+base64.workspace = true
 futures-util.workspace = true
 globset = "0.4"
 http-body-util = "0.1"
@@ -40,6 +43,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
+neurust-workspace.workspace = true
 neurust-providers.workspace = true
 tempfile.workspace = true
 

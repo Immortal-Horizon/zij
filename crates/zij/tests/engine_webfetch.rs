@@ -9,11 +9,12 @@
 //! content type, a bot check — because a well-behaved page is the case where
 //! nothing has ever gone wrong.
 
-use neurust::agent::Agent;
-use neurust::tool::{Tool, ToolContext, ToolOutput};
+use neurust_core::agent::Agent;
+use neurust_core::tool::{ToolContext, ToolOutput};
 use serde_json::json;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zij_tools::tool::ZijToolDefinition;
 
 const PAGE: &str = r#"<html><head><title>Guide</title></head><body>
 <h1>Installing</h1>
@@ -24,18 +25,18 @@ const PAGE: &str = r#"<html><head><title>Guide</title></head><body>
 fn context() -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".into(),
         message_id: "msg_1".into(),
         call_id: "call_1".into(),
         agent: Agent::fallback(),
         cwd: PathBuf::from("."),
         workspace_root: PathBuf::from("."),
-        bus: neurust::Bus::new(8),
+        bus: neurust_core::Bus::new(8),
         permissions: None,
     }
 }

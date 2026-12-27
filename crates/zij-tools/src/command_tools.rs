@@ -5,9 +5,10 @@
 //! existing structured shell worker, so the command does not pass through a
 //! shell parser.
 
+use crate::tool::{ZijToolDefinition, registration};
 use neurust_core::permission::CommandInvocation;
 use neurust_core::tool::worker::{DefaultResourceLimits, WorkerSpec, WorkspaceAccess};
-use neurust_core::tool::{EgressPolicyScope, NetworkAccess, NetworkDestination, Tool, ToolContext};
+use neurust_core::tool::{EgressPolicyScope, NetworkAccess, NetworkDestination, ToolContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -47,7 +48,7 @@ struct CommandTool {
 /// Load and validate configured command tools for one workspace runtime.
 pub fn load(
     config: &neurust_core::config::Config,
-) -> Result<Vec<std::sync::Arc<dyn Tool>>, String> {
+) -> Result<Vec<std::sync::Arc<neurust_core::tool::ToolRegistration>>, String> {
     let mut entries = match config
         .extension("zij")
         .and_then(|extension| extension.get("command_tools"))
@@ -110,7 +111,7 @@ pub fn load(
     }
 
     let mut ids = HashSet::with_capacity(entries.len());
-    let mut tools: Vec<std::sync::Arc<dyn Tool>> = Vec::with_capacity(entries.len());
+    let mut tools = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let configured: ConfiguredTool =
             entry.clone().try_into().map_err(|error| format!("command tool #{index}: {error}"))?;
@@ -134,7 +135,7 @@ pub fn load(
         let executable = canonical_executable(&configured.id, &configured.executable)?;
         let name = intern(format!("command_{}", configured.id));
         let description = intern(configured.description);
-        tools.push(std::sync::Arc::new(CommandTool {
+        tools.push(registration(std::sync::Arc::new(CommandTool {
             name,
             description,
             executable,
@@ -142,7 +143,7 @@ pub fn load(
             input_schema: configured.input_schema,
             input_validator,
             destinations: configured.destinations,
-        }));
+        })));
     }
     Ok(tools)
 }
@@ -236,7 +237,7 @@ impl CommandTool {
     }
 }
 
-impl Tool for CommandTool {
+impl ZijToolDefinition for CommandTool {
     fn name(&self) -> &'static str {
         self.name
     }
@@ -248,7 +249,7 @@ impl Tool for CommandTool {
     fn worker_spec(&self) -> Option<WorkerSpec> {
         Some(WorkerSpec::new(
             crate::worker::SHELL,
-            json!({"config": neurust_core::config::ShellConfig::default()}),
+            json!({"config": neurust_shell::ShellConfig::default()}),
             WorkspaceAccess::ReadWrite,
             DefaultResourceLimits {
                 memory_bytes: 512 * 1024 * 1024,

@@ -8,33 +8,34 @@
 //! query, twice, and conclude the topic is undocumented. A model told the
 //! instance has `json` missing from `search.formats` fixes one line.
 
-use neurust::config::SearchProviderConfig as Config;
-use neurust::config::{WebSearchConfig, WebSearchSelection};
-use neurust::interaction::Outcome;
-use neurust::tool::{Tool, ToolContext};
+use neurust_core::config::SearchProviderConfig as Config;
+use neurust_core::config::{WebSearchConfig, WebSearchSelection};
+use neurust_core::interaction::Outcome;
+use neurust_core::tool::ToolContext;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zij_tools::search::consent::{Consent, ConsentGate};
 use zij_tools::search::{self, Query, Registry};
+use zij_tools::tool::ZijToolDefinition;
 use zij_tools::tool::websearch::WebSearchTool;
 
 fn context() -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".into(),
         message_id: "msg_1".into(),
         call_id: "call_1".into(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: PathBuf::from("."),
         workspace_root: PathBuf::from("."),
-        bus: neurust::Bus::new(8),
+        bus: neurust_core::Bus::new(8),
         permissions: None,
     }
 }
@@ -394,8 +395,8 @@ fn hosted_tool(provider: Arc<Counting>, gate: Arc<ConsentGate>) -> WebSearchTool
 }
 
 /// A context with a front end attached, and one without.
-fn answerable() -> (ToolContext, Arc<neurust::interaction::Interaction>) {
-    let chat = Arc::new(neurust::interaction::Interaction::new(neurust::Bus::new(64)));
+fn answerable() -> (ToolContext, Arc<neurust_core::interaction::Interaction>) {
+    let chat = Arc::new(neurust_core::interaction::Interaction::new(neurust_core::Bus::new(64)));
     chat.set_answerable(true);
     let mut ctx = context();
     ctx.interaction = Some(Arc::clone(&chat));
@@ -407,7 +408,7 @@ fn answerable() -> (ToolContext, Arc<neurust::interaction::Interaction>) {
 /// Polls for the question rather than sleeping a guess, and gives up rather
 /// than hanging: a test that passes because the question never appeared is
 /// worse than one that fails.
-async fn answer_with(chat: Arc<neurust::interaction::Interaction>, reply: &'static str) {
+async fn answer_with(chat: Arc<neurust_core::interaction::Interaction>, reply: &'static str) {
     for _ in 0..400 {
         if let Some(first) = chat.list().await.first() {
             let _ = chat.answer(&first.id, Outcome::Answered(vec![reply.into()])).await;
@@ -533,7 +534,8 @@ async fn nobody_to_ask_reports_rather_than_waits() {
     let tool = hosted_tool(Arc::clone(&provider), Arc::clone(&gate));
     // An `Interaction` with no front end attached: present, but deaf.
     let mut ctx = context();
-    ctx.interaction = Some(Arc::new(neurust::interaction::Interaction::new(neurust::Bus::new(8))));
+    ctx.interaction =
+        Some(Arc::new(neurust_core::interaction::Interaction::new(neurust_core::Bus::new(8))));
 
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(5),

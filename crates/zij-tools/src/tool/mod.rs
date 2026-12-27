@@ -201,9 +201,313 @@ pub fn workspace_fs_from_open_roots_with_policy(
 }
 
 pub use neurust_core::tool::{
-    Attachment, AttachmentKind, CappedBuffer, Tool, ToolContext, ToolOutput, collect_capped,
+    Attachment, AttachmentKind, CappedBuffer, ToolContext, ToolOutput, collect_capped,
     display_path, normalize, object_schema, ok, path_resource, required_param, resolve_path,
 };
+
+/// Zij's product-level tool contract. The Neurust SDK separates model-facing
+/// behavior from host policy and execution; this trait lets Zij keep those
+/// product-owned decisions next to each tool and translates them into an SDK
+/// [`neurust_core::tool::ToolRegistration`] at the toolbox boundary.
+pub trait ZijToolDefinition: Send + Sync + std::any::Any {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn schema(&self) -> serde_json::Value;
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        input: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, neurust_core::Result<ToolOutput>>;
+
+    fn permission_action(&self) -> &'static str {
+        self.name()
+    }
+    fn requires_permission(&self) -> bool {
+        true
+    }
+    fn guidance(&self) -> &'static str {
+        ""
+    }
+    fn permission_resources(&self, _ctx: &ToolContext, _input: &serde_json::Value) -> Vec<String> {
+        Vec::new()
+    }
+    fn task_resources(&self, ctx: &ToolContext, input: &serde_json::Value) -> Vec<String> {
+        self.permission_resources(ctx, input)
+    }
+    fn command_invocation(
+        &self,
+        _ctx: &ToolContext,
+        _input: &serde_json::Value,
+    ) -> Option<neurust_core::permission::CommandInvocation> {
+        None
+    }
+    fn network_access(
+        &self,
+        _ctx: &ToolContext,
+        _input: &serde_json::Value,
+    ) -> neurust_core::tool::NetworkAccess {
+        neurust_core::tool::NetworkAccess::None
+    }
+    fn egress_policy_scope(&self) -> neurust_core::tool::EgressPolicyScope {
+        neurust_core::tool::EgressPolicyScope::Call
+    }
+    fn boundary_path(
+        &self,
+        _ctx: &ToolContext,
+        _input: &serde_json::Value,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn boundary_paths(
+        &self,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<std::path::PathBuf> {
+        self.boundary_path(ctx, input).into_iter().collect()
+    }
+    fn workspace_write_paths(
+        &self,
+        _ctx: &ToolContext,
+        _input: &serde_json::Value,
+    ) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    fn may_write_workspace(&self, _input: &serde_json::Value) -> bool {
+        false
+    }
+    fn workspace_fs_access(
+        &self,
+        _input: &serde_json::Value,
+    ) -> Option<neurust_core::tool::WorkspaceFsAccess> {
+        None
+    }
+    fn workspace_read_paths(
+        &self,
+        _ctx: &ToolContext,
+        _input: &serde_json::Value,
+    ) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    fn can_read_spilled_attachments(&self) -> bool {
+        false
+    }
+    fn escalation_checks(
+        &self,
+        _ctx: &ToolContext,
+        _input: &serde_json::Value,
+    ) -> Vec<(String, Vec<String>)> {
+        Vec::new()
+    }
+
+    fn worker_spec(&self) -> Option<neurust_core::tool::worker::WorkerSpec> {
+        None
+    }
+    fn worker_input(
+        &self,
+        input: &serde_json::Value,
+    ) -> std::result::Result<serde_json::Value, String> {
+        Ok(input.clone())
+    }
+    fn container_run_request(
+        &self,
+        _input: &serde_json::Value,
+    ) -> Option<std::result::Result<neurust_core::tool::ContainerRunRequest, String>> {
+        None
+    }
+    fn prepare_worker<'a>(
+        &'a self,
+        _ctx: &'a ToolContext,
+        _input: &'a serde_json::Value,
+        _capabilities: &'a neurust_core::tool::ToolExecutionCapabilities,
+    ) -> futures_util::future::BoxFuture<'a, neurust_core::Result<Option<ToolOutput>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn runs_in_daemon(&self) -> bool {
+        false
+    }
+    fn runs_in_daemon_for_input(&self, input: &serde_json::Value) -> bool {
+        let _ = input;
+        self.runs_in_daemon()
+    }
+    fn capabilities(&self) -> Vec<neurust_core::tool::ToolCapability> {
+        Vec::new()
+    }
+}
+
+struct ProductToolApi(std::sync::Arc<dyn ZijToolDefinition>);
+impl neurust_core::tool::Tool for ProductToolApi {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn description(&self) -> &'static str {
+        self.0.description()
+    }
+    fn schema(&self) -> serde_json::Value {
+        self.0.schema()
+    }
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        input: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'a, neurust_core::Result<ToolOutput>> {
+        self.0.execute(ctx, input)
+    }
+}
+
+pub fn registration(
+    tool: std::sync::Arc<dyn ZijToolDefinition>,
+) -> std::sync::Arc<neurust_core::tool::ToolRegistration> {
+    use neurust_core::tool::ToolRegistration;
+    let product_tool = tool;
+    let sdk_tool: std::sync::Arc<dyn neurust_core::tool::Tool> =
+        std::sync::Arc::new(ProductToolApi(product_tool.clone()));
+    let mut registration = ToolRegistration::new(sdk_tool)
+        .with_policy(std::sync::Arc::new(ProductPolicy(product_tool.clone())))
+        .with_execution(std::sync::Arc::new(ProductExecution(product_tool.clone())));
+    for capability in product_tool.capabilities() {
+        registration = registration.with_capability(capability);
+    }
+    std::sync::Arc::new(registration)
+}
+
+struct ProductPolicy(std::sync::Arc<dyn ZijToolDefinition>);
+impl neurust_core::tool::ToolPolicy for ProductPolicy {
+    fn permission_action(&self, _tool: &dyn neurust_core::tool::Tool) -> &'static str {
+        self.0.permission_action()
+    }
+    fn requires_permission(&self) -> bool {
+        self.0.requires_permission()
+    }
+    fn guidance(&self) -> &'static str {
+        self.0.guidance()
+    }
+    fn permission_resources(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<String> {
+        self.0.permission_resources(ctx, input)
+    }
+    fn task_resources(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<String> {
+        self.0.task_resources(ctx, input)
+    }
+    fn command_invocation(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Option<neurust_core::permission::CommandInvocation> {
+        self.0.command_invocation(ctx, input)
+    }
+    fn network_access(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> neurust_core::tool::NetworkAccess {
+        self.0.network_access(ctx, input)
+    }
+    fn egress_policy_scope(&self) -> neurust_core::tool::EgressPolicyScope {
+        self.0.egress_policy_scope()
+    }
+    fn boundary_path(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Option<std::path::PathBuf> {
+        self.0.boundary_path(ctx, input)
+    }
+    fn boundary_paths(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<std::path::PathBuf> {
+        self.0.boundary_paths(ctx, input)
+    }
+    fn workspace_write_paths(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<std::path::PathBuf> {
+        self.0.workspace_write_paths(ctx, input)
+    }
+    fn may_write_workspace(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        input: &serde_json::Value,
+    ) -> bool {
+        self.0.may_write_workspace(input)
+    }
+    fn workspace_fs_access(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        input: &serde_json::Value,
+    ) -> Option<neurust_core::tool::WorkspaceFsAccess> {
+        self.0.workspace_fs_access(input)
+    }
+    fn workspace_read_paths(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<std::path::PathBuf> {
+        self.0.workspace_read_paths(ctx, input)
+    }
+    fn can_read_spilled_attachments(&self) -> bool {
+        self.0.can_read_spilled_attachments()
+    }
+    fn escalation_checks(
+        &self,
+        _tool: &dyn neurust_core::tool::Tool,
+        ctx: &ToolContext,
+        input: &serde_json::Value,
+    ) -> Vec<(String, Vec<String>)> {
+        self.0.escalation_checks(ctx, input)
+    }
+}
+
+struct ProductExecution(std::sync::Arc<dyn ZijToolDefinition>);
+impl neurust_core::tool::ToolExecution for ProductExecution {
+    fn worker_spec(&self) -> Option<neurust_core::tool::worker::WorkerSpec> {
+        self.0.worker_spec()
+    }
+    fn worker_input(
+        &self,
+        input: &serde_json::Value,
+    ) -> std::result::Result<serde_json::Value, String> {
+        self.0.worker_input(input)
+    }
+    fn container_run_request(
+        &self,
+        input: &serde_json::Value,
+    ) -> Option<std::result::Result<neurust_core::tool::ContainerRunRequest, String>> {
+        self.0.container_run_request(input)
+    }
+    fn prepare_worker<'a>(
+        &'a self,
+        _tool: &'a dyn neurust_core::tool::Tool,
+        ctx: &'a ToolContext,
+        input: &'a serde_json::Value,
+        capabilities: &'a neurust_core::tool::ToolExecutionCapabilities,
+    ) -> futures_util::future::BoxFuture<'a, neurust_core::Result<Option<ToolOutput>>> {
+        self.0.prepare_worker(ctx, input, capabilities)
+    }
+    fn runs_in_daemon(&self) -> bool {
+        self.0.runs_in_daemon()
+    }
+    fn runs_in_daemon_for_input(&self, input: &serde_json::Value) -> bool {
+        self.0.runs_in_daemon_for_input(input)
+    }
+}
 
 pub(crate) fn workspace_capability_path(
     ctx: &ToolContext,

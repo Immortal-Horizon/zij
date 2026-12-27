@@ -4,20 +4,21 @@
 //! one. Both run the same suite, so the contract between them is code rather
 //! than a paragraph of prose — and a third implementation inherits it.
 
-use neurust::conformance;
-use neurust::log::Storage;
+use neurust_core::conformance;
+use neurust_core::log::Storage;
 use std::sync::Arc;
 
 /// The engine's in-memory implementation.
 #[test]
 fn the_in_memory_implementation_conforms() {
-    let memory = Arc::new(neurust::memory::Memory::new());
-    let storage = neurust::memory::storage(&memory);
+    let memory = Arc::new(neurust_core::memory::Memory::new());
+    let storage = neurust_core::memory::storage(&memory);
     conformance::all(
         storage.log().as_ref(),
         storage.transcript().as_ref(),
         storage.inbox().as_ref(),
         storage.state().as_ref(),
+        storage.permissions().as_ref(),
     );
 }
 
@@ -34,6 +35,7 @@ fn the_durable_implementation_conforms() {
         storage.transcript().as_ref(),
         storage.inbox().as_ref(),
         storage.state().as_ref(),
+        storage.permissions().as_ref(),
     );
 }
 
@@ -44,8 +46,8 @@ fn the_durable_implementation_conforms() {
 /// are the reference.
 #[test]
 fn every_port_has_an_implementation() {
-    let memory = Arc::new(neurust::memory::Memory::new());
-    let storage = neurust::memory::storage(&memory);
+    let memory = Arc::new(neurust_core::memory::Memory::new());
+    let storage = neurust_core::memory::storage(&memory);
     // Naming each one is the check: a port with no implementation cannot be
     // named here.
     let _ = storage.log();

@@ -5,8 +5,8 @@
 //! reload that silently did nothing would pass — because there is nothing to
 //! observe on the way through.
 
-use neurust::config::McpServerConfig;
-use neurust::registry::ToolEdit;
+use neurust_core::registry::ToolEdit;
+use neurust_mcp::McpServerConfig;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -90,9 +90,11 @@ async fn a_reload_connects_a_server_that_failed_the_first_time() {
     let broken = vec!["zij-no-such-binary-xyz".to_string()];
     let mut first = HashMap::new();
     first.insert("fixture".to_string(), config(broken));
-    let first =
-        neurust::mcp::McpRegistry::connect_all(&first, &neurust::identity::Identity::anonymous())
-            .await;
+    let first = neurust_mcp::mcp::McpRegistry::connect_all(
+        &first,
+        &neurust_core::identity::Identity::anonymous(),
+    )
+    .await;
     assert!(!first.failures().is_empty(), "the first attempt should fail");
 
     // Reload: the real fixture.
@@ -107,9 +109,11 @@ async fn a_reload_connects_a_server_that_failed_the_first_time() {
             ..Default::default()
         },
     );
-    let second =
-        neurust::mcp::McpRegistry::connect_all(&second, &neurust::identity::Identity::anonymous())
-            .await;
+    let second = neurust_mcp::mcp::McpRegistry::connect_all(
+        &second,
+        &neurust_core::identity::Identity::anonymous(),
+    )
+    .await;
     assert!(second.failures().is_empty(), "the reload should connect: {:?}", second.failures());
     assert_eq!(second.server_names(), vec!["fixture".to_string()]);
     assert_eq!(second.tools().len(), 1);
@@ -135,9 +139,9 @@ async fn a_reload_does_not_accumulate_tools() {
     let tools = zij_tools::builtin();
 
     // Simulate a state where MCP tools are already registered.
-    let fake = neurust::mcp::McpRegistry::connect_all(
+    let fake = neurust_mcp::mcp::McpRegistry::connect_all(
         &HashMap::new(),
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     )
     .await;
     assert!(fake.tools().is_empty());
@@ -147,7 +151,7 @@ async fn a_reload_does_not_accumulate_tools() {
     })));
 
     // A reload registers the removal it needs before adding anything back.
-    tools.register(ToolEdit::Apply(Arc::new(neurust::registry::remove_mcp_tools)));
+    tools.register(ToolEdit::Apply(Arc::new(neurust_core::registry::remove_mcp_tools)));
     let scope = tools.scope();
     assert!(
         scope.names().iter().all(|name| !name.starts_with("mcp__")),
@@ -162,9 +166,9 @@ async fn a_reload_does_not_accumulate_tools() {
 /// mistake a no-op for a success.
 #[tokio::test]
 async fn a_reload_of_an_empty_config_changes_nothing() {
-    let none = neurust::mcp::McpRegistry::connect_all(
+    let none = neurust_mcp::mcp::McpRegistry::connect_all(
         &HashMap::new(),
-        &neurust::identity::Identity::anonymous(),
+        &neurust_core::identity::Identity::anonymous(),
     )
     .await;
     assert!(none.failures().is_empty());

@@ -8,7 +8,7 @@ pub(super) async fn workspace_catalog_refresh_in_daemon(
     mode: &str,
 ) -> Result<serde_json::Value, String> {
     let runtime = state.runtime(workspace, mode).await?;
-    let catalog = neurust::catalog::Catalog::fetch(neurust::catalog::DEFAULT_SOURCE)
+    let catalog = neurust_providers::catalog::fetch(neurust_providers::catalog::DEFAULT_SOURCE)
         .await
         .map_err(|error| error.to_string())?;
     let providers = catalog.providers.len();
@@ -23,7 +23,8 @@ pub(super) async fn workspace_catalog_refresh_in_daemon(
         ));
     }
     let cache_dir = runtime.identity.paths().cache_dir.join("models");
-    catalog.write_cache(&cache_dir).map_err(|error| error.to_string())?;
+    neurust_providers::catalog::write_cache(&catalog, &cache_dir)
+        .map_err(|error| error.to_string())?;
     Ok(serde_json::json!({
         "generated": generated,
         "providers": providers,
@@ -209,6 +210,7 @@ pub(super) async fn workspace_mcp_status_in_daemon(
         })
         .transpose()?;
     let registry = runtime.mcp.lock().await.clone();
+    let mcp_servers = zij_config::config_model::mcp_servers(&config)?;
     let server_names = registry.server_names();
     let connected = server_names.iter().cloned().collect::<std::collections::HashSet<_>>();
     let failures = registry
@@ -216,10 +218,10 @@ pub(super) async fn workspace_mcp_status_in_daemon(
         .iter()
         .map(|failure| (failure.server.clone(), failure.reason.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let configured_servers = configured_mcp_server_status(&config.mcp, &connected, &failures);
+    let configured_servers = configured_mcp_server_status(&mcp_servers, &connected, &failures);
     let exposed_tool_names = registry.tools().iter().map(|tool| tool.name()).collect::<Vec<_>>();
     let server_tools = mcp_server_tool_status(&server_names, &exposed_tool_names);
-    let server_egress = mcp_server_egress_status(&config.mcp);
+    let server_egress = mcp_server_egress_status(&mcp_servers);
     let saved_rules = runtime
         .store
         .saved_permissions(&runtime.project)
@@ -263,16 +265,16 @@ pub(super) async fn workspace_mcp_status_in_daemon(
     let resource_limits = server_names
         .iter()
         .filter_map(|name| {
-            let config = config.mcp.get(name)?;
+            let config = mcp_servers.get(name)?;
             config.command.as_ref()?;
             Some(serde_json::json!({
                 "server": name,
                 "memory_bytes": config
                     .memory_bytes
-                    .unwrap_or(neurust::config::DEFAULT_MCP_MEMORY_BYTES),
+                    .unwrap_or(neurust_mcp::DEFAULT_MCP_MEMORY_BYTES),
                 "process_count": config
                     .process_count
-                    .unwrap_or(neurust::config::DEFAULT_MCP_PROCESS_COUNT),
+                    .unwrap_or(neurust_mcp::DEFAULT_MCP_PROCESS_COUNT),
             }))
         })
         .collect::<Vec<_>>();
@@ -281,8 +283,7 @@ pub(super) async fn workspace_mcp_status_in_daemon(
     #[cfg(target_os = "linux")]
     let hardlink_status = crate::worker_sandbox::first_workspace_hardlink(&runtime.cwd);
     #[cfg(target_os = "linux")]
-    let warnings = config
-        .mcp
+    let warnings = mcp_servers
         .iter()
         .filter(|(_, server)| server.is_enabled() && server.allow_hardlink_writes)
         .filter_map(|(name, _)| {
@@ -383,7 +384,9 @@ pub(super) fn mcp_server_tool_policy_status(
                     }
                     let mut matching = rules
                         .iter()
-                        .filter(|(pattern, _, _, _)| neurust::util::wildcard_match(action, pattern))
+                        .filter(|(pattern, _, _, _)| {
+                            zij_tools::util::wildcard_match(action, pattern)
+                        })
                         .map(|(_, resource, effect, source)| {
                             serde_json::json!({
                                 "resource": resource,
@@ -416,7 +419,7 @@ pub(super) fn mcp_server_tool_policy_status(
 }
 
 fn mcp_server_egress_status(
-    config: &std::collections::HashMap<String, neurust::config::McpServerConfig>,
+    config: &std::collections::HashMap<String, neurust_mcp::McpServerConfig>,
 ) -> Vec<serde_json::Value> {
     let mut servers = config.keys().collect::<Vec<_>>();
     servers.sort();
@@ -437,7 +440,7 @@ fn mcp_server_egress_status(
 }
 
 pub(super) fn configured_mcp_server_status(
-    config: &std::collections::HashMap<String, neurust::config::McpServerConfig>,
+    config: &std::collections::HashMap<String, neurust_mcp::McpServerConfig>,
     connected: &std::collections::HashSet<String>,
     failures: &std::collections::HashMap<String, String>,
 ) -> Vec<serde_json::Value> {

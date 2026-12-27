@@ -3,17 +3,17 @@
 
 use crate::worker_sandbox::{ToolExecutionRoute, execution_route};
 use futures_util::future::BoxFuture;
-use neurust::error::Error;
-use neurust::sandbox::{
+use neurust_core::error::Error;
+use neurust_core::sandbox::{
     SandboxAttestation, SandboxBackend, SandboxCallAttestation, SandboxCallRequirements,
     SandboxControl, SandboxLaunchSpec, SandboxRequirements, SandboxWorkerKind, SandboxedWorker,
 };
-use neurust::tool::worker::{
-    WorkerOutcome, WorkerRequest, WorkspaceAccess, read_response, write_request,
+use neurust_core::tool::worker::{WorkerOutcome, WorkerRequest, WorkspaceAccess};
+use neurust_core::tool::{
+    ApprovedExternalPath, ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput,
+    ToolRegistration,
 };
-use neurust::tool::{
-    ApprovedExternalPath, Tool, ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput,
-};
+use neurust_worker::{read_response, write_request};
 use serde_json::Value;
 use std::io;
 use std::path::Path;
@@ -103,15 +103,15 @@ impl Default for WindowsSandboxExecutor {
 impl ToolExecutor for WindowsSandboxExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: Value,
         capabilities: ToolExecutionCapabilities,
-    ) -> BoxFuture<'a, neurust::Result<ToolOutput>> {
+    ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
         Box::pin(async move {
             match execution_route(tool.as_ref(), &input) {
                 ToolExecutionRoute::DaemonService => {
-                    return tool.execute_with_capabilities(context, input, capabilities).await;
+                    return tool.execute(context, input, capabilities).await;
                 }
                 ToolExecutionRoute::Worker => {}
                 ToolExecutionRoute::ContainerService => {
@@ -152,12 +152,12 @@ impl ToolExecutor for WindowsSandboxExecutor {
             )
             .map_err(|error| Error::tool(tool.name(), error))?;
 
-            let execution_id = format!("exec_{}", neurust::id::ascending());
+            let execution_id = format!("exec_{}", neurust_core::id::ascending());
             let mut request = capabilities
                 .worker_request(
                     tool.as_ref(),
                     input,
-                    neurust::tool::WorkerCallIdentity {
+                    neurust_core::tool::WorkerCallIdentity {
                         execution_id,
                         fence_generation: 1,
                         session_id: context.session_id.clone(),
@@ -166,9 +166,11 @@ impl ToolExecutor for WindowsSandboxExecutor {
                     },
                 )
                 .map_err(|error| Error::tool(tool.name(), error))?;
-            let off = request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off;
+            let off =
+                request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off;
             if direct_workspace
-                && request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Secure
+                && request.capabilities.sandbox_mode
+                    == neurust_core::permission::SandboxMode::Secure
             {
                 return Err(Error::tool(
                     tool.name(),
@@ -219,7 +221,7 @@ impl ToolExecutor for WindowsSandboxExecutor {
                         .allowed_unavailable_controls
                 } else if direct_workspace
                     && request.capabilities.sandbox_mode
-                        == neurust::permission::SandboxMode::Minimal
+                        == neurust_core::permission::SandboxMode::Minimal
                 {
                     [SandboxControl::SecretMasking].into_iter().collect()
                 } else {
@@ -341,7 +343,7 @@ impl WindowsSandboxBackend {
                     && spec.arguments == [worker_entrypoint_argument(&worker.id)] => {}
             _ => return Err("Windows worker launch identity or entrypoint is invalid".into()),
         }
-        let off = spec.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off;
+        let off = spec.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off;
         if !spec.environment.is_empty()
             || !spec.executable_paths.is_empty()
             || spec.working_directory.is_some()
@@ -350,7 +352,8 @@ impl WindowsSandboxBackend {
                     SandboxRequirements::for_capabilities(&spec.capabilities)
                         .allowed_unavailable_controls
                 } else if direct_workspace
-                    && spec.capabilities.sandbox_mode == neurust::permission::SandboxMode::Minimal
+                    && spec.capabilities.sandbox_mode
+                        == neurust_core::permission::SandboxMode::Minimal
                 {
                     [SandboxControl::SecretMasking].into_iter().collect()
                 } else {
@@ -437,7 +440,7 @@ impl WindowsSandboxBackend {
                 access: spec.capabilities.workspace,
                 scratch: scratch.path().to_path_buf(),
                 egress_broker: spec.capabilities.network_scope.is_none_or(|scope| {
-                    scope == neurust::permission::NetworkScope::BrokeredDestinations
+                    scope == neurust_core::permission::NetworkScope::BrokeredDestinations
                 }) && !spec.capabilities.egress.is_empty(),
                 network_scope: spec.capabilities.network_scope,
                 entrypoint,
@@ -498,7 +501,7 @@ impl SandboxedWorker for WindowsSandboxedWorker {
         request: &'a WorkerRequest,
         requirements: &'a SandboxCallRequirements,
         verify_call: &'a (dyn Fn(&SandboxCallAttestation) -> Result<(), String> + Send + Sync),
-    ) -> BoxFuture<'a, Result<neurust::tool::worker::WorkerResponse, String>> {
+    ) -> BoxFuture<'a, Result<neurust_core::tool::worker::WorkerResponse, String>> {
         Box::pin(async move {
             if self.executed {
                 return Err("Windows worker leases accept one call only".into());
@@ -506,8 +509,10 @@ impl SandboxedWorker for WindowsSandboxedWorker {
             requirements.verify_request(request)?;
             let destinations = request.capabilities.egress.clone();
             let scope = request.capabilities.network_scope.unwrap_or_default();
-            let off = request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off;
-            let broker_egress = scope == neurust::permission::NetworkScope::BrokeredDestinations
+            let off =
+                request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off;
+            let broker_egress = scope
+                == neurust_core::permission::NetworkScope::BrokeredDestinations
                 && !destinations.is_empty();
             let call = SandboxCallAttestation {
                 backend_id: BACKEND_ID.to_owned(),
@@ -541,16 +546,16 @@ impl SandboxedWorker for WindowsSandboxedWorker {
                     .ok_or("Windows worker egress pipes are unavailable")?;
                 let mux =
                     zij_sandbox_windows::worker_pipe_mux::WorkerPipeMux::server(reader, writer);
-                let policy = neurust::permission::ToolAccessPolicy {
+                let policy = neurust_core::permission::ToolAccessPolicy {
                     egress: destinations
                         .iter()
-                        .map(|destination| neurust::permission::EgressGrant {
+                        .map(|destination| neurust_core::permission::EgressGrant {
                             tool: request.tool.id.clone(),
                             host: destination.host.clone(),
                             ports: vec![destination.port],
                         })
                         .collect(),
-                    ..neurust::permission::ToolAccessPolicy::default()
+                    ..neurust_core::permission::ToolAccessPolicy::default()
                 };
                 let execution_id = request.execution_id.clone();
                 let fence_generation = request.fence_generation;
@@ -685,7 +690,7 @@ fn worker_scratch(sid: &str) -> Result<tempfile::TempDir, String> {
 
 fn workspace_filesystem(
     request: &WorkerRequest,
-) -> Result<Arc<dyn neurust::tool::WorkspaceFs>, String> {
+) -> Result<Arc<dyn neurust_core::tool::WorkspaceFs>, String> {
     let root = request
         .capabilities
         .workspace_origin
@@ -693,7 +698,7 @@ fn workspace_filesystem(
         .ok_or("WorkspaceFs request has no admitted workspace root")?;
     let target = if request.capabilities.workspace == WorkspaceAccess::TargetWrite {
         Some(
-            neurust::tool::WorkspacePath::new(
+            neurust_core::tool::WorkspacePath::new(
                 request
                     .input
                     .get("path")
@@ -709,7 +714,7 @@ fn workspace_filesystem(
         .capabilities
         .sensitive_read_paths
         .iter()
-        .map(neurust::tool::WorkspacePath::new)
+        .map(neurust_core::tool::WorkspacePath::new)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("invalid sensitive path grant: {error}"))?;
     zij_tools::tool::open_workspace_fs(
@@ -726,7 +731,7 @@ fn workspace_filesystem(
 
 fn external_workspace_roots(
     approved: &[ApprovedExternalPath],
-) -> Result<Vec<neurust::tool::worker::ExternalWorkspaceRoot>, Error> {
+) -> Result<Vec<neurust_core::tool::worker::ExternalWorkspaceRoot>, Error> {
     approved
         .iter()
         .map(|grant| {
@@ -741,7 +746,7 @@ fn external_workspace_roots(
                 .strip_prefix(Path::new("/workspace"))
                 .map_err(|_| Error::msg("external root alias is outside the workspace namespace"))?
                 .to_path_buf();
-            Ok(neurust::tool::worker::ExternalWorkspaceRoot {
+            Ok(neurust_core::tool::worker::ExternalWorkspaceRoot {
                 origin,
                 alias,
                 exact_file: metadata.is_file(),
@@ -751,7 +756,7 @@ fn external_workspace_roots(
 }
 
 fn formatter_is_enabled(value: &Value) -> bool {
-    serde_json::from_value::<neurust::config::FormatterConfig>(value.clone())
+    serde_json::from_value::<neurust_core::config::FormatterConfig>(value.clone())
         .is_ok_and(|formatter| !formatter.is_off())
 }
 
@@ -780,7 +785,7 @@ fn limits(
 
 fn validate_egress_runtime(
     tool: &str,
-    destinations: &[neurust::tool::NetworkDestination],
+    destinations: &[neurust_core::tool::NetworkDestination],
 ) -> Result<(), String> {
     if destinations.is_empty()
         || tool == zij_tools::tool::browser::WORKER_ID
@@ -796,7 +801,7 @@ fn validate_egress_runtime(
 
 async fn serve_windows_egress(
     mut mux: zij_sandbox_windows::worker_pipe_mux::WorkerPipeMux,
-    policy: neurust::permission::ToolAccessPolicy,
+    policy: neurust_core::permission::ToolAccessPolicy,
     tool: String,
     execution_id: String,
     fence_generation: u64,
@@ -840,13 +845,13 @@ async fn serve_windows_egress(
 }
 
 fn windows_attestation(
-    capabilities: &neurust::tool::worker::CapabilityManifest,
+    capabilities: &neurust_core::tool::worker::CapabilityManifest,
     limits: WorkerLimits,
     direct_workspace: bool,
 ) -> SandboxAttestation {
-    let off = capabilities.sandbox_mode == neurust::permission::SandboxMode::Off;
+    let off = capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off;
     let scope = if off {
-        neurust::permission::NetworkScope::Unrestricted
+        neurust_core::permission::NetworkScope::Unrestricted
     } else {
         capabilities.network_scope.unwrap_or_default()
     };
@@ -884,12 +889,14 @@ fn windows_attestation(
     }
 }
 
-fn network_scope_control(scope: neurust::permission::NetworkScope) -> SandboxControl {
+fn network_scope_control(scope: neurust_core::permission::NetworkScope) -> SandboxControl {
     match scope {
-        neurust::permission::NetworkScope::BrokeredDestinations => SandboxControl::NoDirectNetwork,
-        neurust::permission::NetworkScope::DirectPublic => SandboxControl::DirectPublicNetwork,
-        neurust::permission::NetworkScope::PrivateOnly => SandboxControl::PrivateNetwork,
-        neurust::permission::NetworkScope::Unrestricted => SandboxControl::UnrestrictedNetwork,
+        neurust_core::permission::NetworkScope::BrokeredDestinations => {
+            SandboxControl::NoDirectNetwork
+        }
+        neurust_core::permission::NetworkScope::DirectPublic => SandboxControl::DirectPublicNetwork,
+        neurust_core::permission::NetworkScope::PrivateOnly => SandboxControl::PrivateNetwork,
+        neurust_core::permission::NetworkScope::Unrestricted => SandboxControl::UnrestrictedNetwork,
     }
 }
 
@@ -912,15 +919,15 @@ mod tests {
     #[test]
     fn windows_attestation_covers_workspace_broker_and_kernel_limits() {
         let root = PathBuf::from(r"C:\work");
-        let capabilities = neurust::tool::worker::CapabilityManifest {
+        let capabilities = neurust_core::tool::worker::CapabilityManifest {
             workspace: WorkspaceAccess::ReadWrite,
-            sandbox_mode: neurust::permission::SandboxMode::Secure,
+            sandbox_mode: neurust_core::permission::SandboxMode::Secure,
             network_scope: None,
             workspace_origin: Some(root.clone()),
             external_workspace_roots: Vec::new(),
             sensitive_read_paths: Vec::new(),
             allow_hardlink_writes: false,
-            egress: vec![neurust::tool::NetworkDestination {
+            egress: vec![neurust_core::tool::NetworkDestination {
                 host: "example.com".into(),
                 port: 443,
             }],
@@ -951,16 +958,22 @@ mod tests {
     fn windows_network_attestation_matches_each_browser_scope() {
         for (scope, expected) in [
             (
-                neurust::permission::NetworkScope::BrokeredDestinations,
+                neurust_core::permission::NetworkScope::BrokeredDestinations,
                 SandboxControl::NoDirectNetwork,
             ),
-            (neurust::permission::NetworkScope::DirectPublic, SandboxControl::DirectPublicNetwork),
-            (neurust::permission::NetworkScope::PrivateOnly, SandboxControl::PrivateNetwork),
-            (neurust::permission::NetworkScope::Unrestricted, SandboxControl::UnrestrictedNetwork),
+            (
+                neurust_core::permission::NetworkScope::DirectPublic,
+                SandboxControl::DirectPublicNetwork,
+            ),
+            (neurust_core::permission::NetworkScope::PrivateOnly, SandboxControl::PrivateNetwork),
+            (
+                neurust_core::permission::NetworkScope::Unrestricted,
+                SandboxControl::UnrestrictedNetwork,
+            ),
         ] {
-            let capabilities = neurust::tool::worker::CapabilityManifest {
+            let capabilities = neurust_core::tool::worker::CapabilityManifest {
                 workspace: WorkspaceAccess::None,
-                sandbox_mode: neurust::permission::SandboxMode::Secure,
+                sandbox_mode: neurust_core::permission::SandboxMode::Secure,
                 network_scope: Some(scope),
                 workspace_origin: None,
                 external_workspace_roots: Vec::new(),
@@ -1005,9 +1018,9 @@ mod tests {
 
     #[test]
     fn degraded_windows_attestation_discloses_missing_secret_masking() {
-        let capabilities = neurust::tool::worker::CapabilityManifest {
+        let capabilities = neurust_core::tool::worker::CapabilityManifest {
             workspace: WorkspaceAccess::ReadWrite,
-            sandbox_mode: neurust::permission::SandboxMode::Secure,
+            sandbox_mode: neurust_core::permission::SandboxMode::Secure,
             network_scope: None,
             workspace_origin: Some(PathBuf::from(r"C:\work")),
             external_workspace_roots: Vec::new(),
@@ -1037,15 +1050,15 @@ mod tests {
 
     #[test]
     fn off_windows_attestation_discloses_unconfined_workspace_and_network() {
-        let capabilities = neurust::tool::worker::CapabilityManifest {
+        let capabilities = neurust_core::tool::worker::CapabilityManifest {
             workspace: WorkspaceAccess::ReadWrite,
-            sandbox_mode: neurust::permission::SandboxMode::Off,
-            network_scope: Some(neurust::permission::NetworkScope::BrokeredDestinations),
+            sandbox_mode: neurust_core::permission::SandboxMode::Off,
+            network_scope: Some(neurust_core::permission::NetworkScope::BrokeredDestinations),
             workspace_origin: Some(PathBuf::from(r"C:\work")),
             external_workspace_roots: Vec::new(),
             sensitive_read_paths: Vec::new(),
             allow_hardlink_writes: false,
-            egress: vec![neurust::tool::NetworkDestination {
+            egress: vec![neurust_core::tool::NetworkDestination {
                 host: "example.com".into(),
                 port: 443,
             }],
@@ -1091,7 +1104,7 @@ mod tests {
     fn windows_executor_allows_only_direct_broker_stream_egress() {
         assert!(validate_egress_runtime(zij_tools::worker::WEBFETCH, &[]).is_ok());
         let destination =
-            neurust::tool::NetworkDestination { host: "docs.example.com".into(), port: 443 };
+            neurust_core::tool::NetworkDestination { host: "docs.example.com".into(), port: 443 };
         assert!(
             validate_egress_runtime(
                 zij_tools::worker::WEBFETCH,
@@ -1123,7 +1136,7 @@ mod tests {
     async fn inherited_pipe_egress_is_fenced_and_relays_only_through_the_daemon() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let destination = neurust::tool::NetworkDestination { host: "127.0.0.1".into(), port };
+        let destination = neurust_core::tool::NetworkDestination { host: "127.0.0.1".into(), port };
         let echo = tokio::spawn(async move {
             let (mut connection, _) = listener.accept().await.unwrap();
             let mut request = [0; 4];
@@ -1139,13 +1152,13 @@ mod tests {
                 worker_to_daemon,
                 daemon_to_worker,
             ),
-            neurust::permission::ToolAccessPolicy {
-                egress: vec![neurust::permission::EgressGrant {
+            neurust_core::permission::ToolAccessPolicy {
+                egress: vec![neurust_core::permission::EgressGrant {
                     tool: "shell".into(),
                     host: destination.host.clone(),
                     ports: vec![destination.port],
                 }],
-                ..neurust::permission::ToolAccessPolicy::default()
+                ..neurust_core::permission::ToolAccessPolicy::default()
             },
             "shell".into(),
             "exec_pipe_test".into(),
@@ -1156,17 +1169,16 @@ mod tests {
             daemon_from_worker,
         );
         let mut stream = worker_mux.open().await.unwrap();
-        let open = neurust::tool::worker::EgressOpenRequest {
-            protocol: neurust::tool::worker::PROTOCOL_VERSION,
+        let open = neurust_core::tool::worker::EgressOpenRequest {
+            protocol: neurust_core::tool::worker::PROTOCOL_VERSION,
             execution_id: "exec_pipe_test".into(),
             fence_generation: 7,
             request_id: "request_pipe_test".into(),
             destination,
         };
-        neurust::tool::worker::write_egress_open(&mut stream, &open).await.unwrap();
-        let response =
-            neurust::tool::worker::read_egress_open_response(&mut stream, &open).await.unwrap();
-        assert_eq!(response.status, neurust::tool::worker::EgressOpenStatus::Connected);
+        neurust_worker::write_egress_open(&mut stream, &open).await.unwrap();
+        let response = neurust_worker::read_egress_open_response(&mut stream, &open).await.unwrap();
+        assert_eq!(response.status, neurust_core::tool::worker::EgressOpenStatus::Connected);
         stream.write_all(b"ping").await.unwrap();
         stream.shutdown().await.unwrap();
         let mut reply = Vec::new();

@@ -10,8 +10,10 @@ repository.workspace = true
 [dependencies]
 base64.workspace = true
 flate2.workspace = true
+globset = "0.4"
 keyring.workspace = true
-neurust.workspace = true
+neurust-core.workspace = true
+neurust-mcp.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +26,9 @@ url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+neurust-workspace.workspace = true
 
 [lints]
 workspace = true

@@ -1574,7 +1574,7 @@ fn draw_composer(
             .attachments
             .iter()
             .map(|attachment| {
-                let kind = if attachment.kind == neurust::session::AttachmentKind::Image {
+                let kind = if attachment.kind == neurust_core::session::AttachmentKind::Image {
                     "image"
                 } else {
                     "file"
@@ -1704,11 +1704,11 @@ fn draw_jobs(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         .map(|(index, job)| {
             let selected = index == app.jobs_index;
             let (state, colour) = match job.outcome {
-                neurust::shell::Outcome::Running => ("running", palette.accent),
-                neurust::shell::Outcome::Exited(0) => ("ok", palette.ok),
-                neurust::shell::Outcome::Exited(_) => ("failed", palette.danger),
-                neurust::shell::Outcome::Killed => ("stopped", palette.warn),
-                neurust::shell::Outcome::Interrupted => ("interrupted", palette.warn),
+                neurust_shell::Outcome::Running => ("running", palette.accent),
+                neurust_shell::Outcome::Exited(0) => ("ok", palette.ok),
+                neurust_shell::Outcome::Exited(_) => ("failed", palette.danger),
+                neurust_shell::Outcome::Killed => ("stopped", palette.warn),
+                neurust_shell::Outcome::Interrupted => ("interrupted", palette.warn),
             };
             let command_style = Style::default()
                 .fg(if selected { palette.accent } else { palette.text })
@@ -1779,11 +1779,11 @@ fn draw_output(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) 
 
     let outcome = match view.outcome {
         None => "running".to_string(),
-        Some(neurust::shell::Outcome::Exited(0)) => "finished".to_string(),
-        Some(neurust::shell::Outcome::Exited(code)) => format!("exit {code}"),
-        Some(neurust::shell::Outcome::Killed) => "stopped".to_string(),
-        Some(neurust::shell::Outcome::Interrupted) => "interrupted".to_string(),
-        Some(neurust::shell::Outcome::Running) => "running".to_string(),
+        Some(neurust_shell::Outcome::Exited(0)) => "finished".to_string(),
+        Some(neurust_shell::Outcome::Exited(code)) => format!("exit {code}"),
+        Some(neurust_shell::Outcome::Killed) => "stopped".to_string(),
+        Some(neurust_shell::Outcome::Interrupted) => "interrupted".to_string(),
+        Some(neurust_shell::Outcome::Running) => "running".to_string(),
     };
 
     let mut title = format!(" {} · {} · {outcome} ", view.command, short(&view.id));
@@ -2082,7 +2082,7 @@ fn permission_metadata_destinations(ask: &crate::tui::state::Ask) -> Option<Stri
 fn permission_boundary_metadata(ask: &crate::tui::state::Ask) -> Option<&serde_json::Value> {
     ask.metadata.as_ref().filter(|metadata| {
         metadata.get("schema").and_then(serde_json::Value::as_str)
-            == Some(neurust::permission::PERMISSION_REQUEST_METADATA_SCHEMA)
+            == Some(neurust_core::permission::PERMISSION_REQUEST_METADATA_SCHEMA)
     })
 }
 
@@ -2821,7 +2821,7 @@ mod permission_policy_tests {
             metadata: None,
             policy: Some(SessionPolicySnapshot {
                 sandbox_modes: modes,
-                shell_egress: vec![neurust::tool::NetworkDestination {
+                shell_egress: vec![neurust_core::tool::NetworkDestination {
                     host: "example.test".into(),
                     port: 443,
                 }],
@@ -2842,7 +2842,7 @@ mod permission_policy_tests {
             message: None,
             source: None,
             metadata: Some(serde_json::json!({
-                "schema": neurust::permission::PERMISSION_REQUEST_METADATA_SCHEMA,
+                "schema": neurust_core::permission::PERMISSION_REQUEST_METADATA_SCHEMA,
                 "capability": "shell",
                 "sandbox_mode": "secure",
                 "network_scope": "brokered_destinations",

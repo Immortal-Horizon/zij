@@ -4,7 +4,7 @@
 //! request through its verified container service; in-process execution fails
 //! closed.
 
-use super::{Tool, ToolContext, ToolOutput, object_schema};
+use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema};
 use futures_util::future::BoxFuture;
 use neurust_core::config::SandboxConfig;
 use neurust_core::error::{Error, Result};
@@ -119,7 +119,7 @@ impl SandboxTool {
     }
 }
 
-impl Tool for SandboxTool {
+impl ZijToolDefinition for SandboxTool {
     fn name(&self) -> &'static str {
         "sandbox"
     }
@@ -269,15 +269,16 @@ mod tests {
     use neurust_core::agent::Agent;
     use neurust_core::bus::Bus;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn context(dir: &Path) -> ToolContext {
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_1".into(),
             message_id: "msg_1".into(),
             call_id: "call_1".into(),
@@ -295,7 +296,7 @@ mod tests {
 
     #[test]
     fn workspace_hardlink_scan_is_enabled_only_for_writable_runs() {
-        let tool = tool();
+        let tool = crate::tool::registration(Arc::new(tool()));
         assert!(!tool.may_write_workspace(&json!({"code": "print(1)"})));
         assert!(tool.may_write_workspace(&json!({"code": "print(1)", "readWriteWorkspace": true})));
 
@@ -354,7 +355,7 @@ mod tests {
         let alias = workspace.path().join("alias.txt");
         std::fs::hard_link(&target, &alias).expect("workspace alias created");
         let context = context(workspace.path());
-        let tool = tool();
+        let tool = crate::tool::registration(Arc::new(tool()));
 
         let read_only = json!({"code": "print(1)"});
         assert!(

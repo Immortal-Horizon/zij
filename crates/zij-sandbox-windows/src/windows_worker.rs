@@ -186,7 +186,7 @@ pub fn verify_launch(sid: &str, workspace: &std::path::Path) -> io::Result<()> {
     let mut worker = spawn_worker(
         sid,
         workspace,
-        neurust::tool::worker::WorkspaceAccess::ReadOnly,
+        neurust_core::tool::worker::WorkspaceAccess::ReadOnly,
         workspace,
         256 * 1024 * 1024,
         1,
@@ -275,10 +275,10 @@ pub struct WindowsWorkerLaunch {
     pub image: std::path::PathBuf,
     pub sid: String,
     pub workspace: std::path::PathBuf,
-    pub access: neurust::tool::worker::WorkspaceAccess,
+    pub access: neurust_core::tool::worker::WorkspaceAccess,
     pub scratch: std::path::PathBuf,
     pub egress_broker: bool,
-    pub network_scope: Option<neurust::permission::NetworkScope>,
+    pub network_scope: Option<neurust_core::permission::NetworkScope>,
     pub entrypoint: WorkerEntrypoint,
     pub memory_bytes: u64,
     pub process_count: u32,
@@ -339,7 +339,7 @@ impl WindowsWorkerProcess {
 
     pub fn start_workspace_broker(
         &mut self,
-        filesystem: std::sync::Arc<dyn neurust::tool::WorkspaceFs>,
+        filesystem: std::sync::Arc<dyn neurust_core::tool::WorkspaceFs>,
     ) -> io::Result<Option<std::thread::JoinHandle<io::Result<()>>>> {
         let Some((request_reader, response_writer)) = self.workspace_broker.take() else {
             return Ok(None);
@@ -395,7 +395,7 @@ impl WindowsWorkerProcess {
 pub(crate) fn spawn_worker(
     sid: &str,
     workspace: &std::path::Path,
-    access: neurust::tool::worker::WorkspaceAccess,
+    access: neurust_core::tool::worker::WorkspaceAccess,
     scratch: &std::path::Path,
     memory_bytes: u64,
     process_count: u32,
@@ -468,7 +468,7 @@ fn launch_worker_image(
     let (child_stdin, mut parent_stdin) = create_worker_pipe()?;
     let (mut parent_stdout, child_stdout) = create_worker_pipe()?;
     let (mut parent_stderr, child_stderr) = create_worker_pipe()?;
-    let workspace_broker = if access == neurust::tool::worker::WorkspaceAccess::None
+    let workspace_broker = if access == neurust_core::tool::worker::WorkspaceAccess::None
         || workspace_isolation == WorkspaceIsolation::DirectAcl
     {
         None
@@ -533,10 +533,10 @@ fn launch_worker_image(
         Vec::new()
     } else {
         match launch.network_scope {
-            None | Some(neurust::permission::NetworkScope::BrokeredDestinations) => Vec::new(),
-            Some(neurust::permission::NetworkScope::DirectPublic) => vec!["S-1-15-3-1"],
-            Some(neurust::permission::NetworkScope::PrivateOnly) => vec!["S-1-15-3-3"],
-            Some(neurust::permission::NetworkScope::Unrestricted) => {
+            None | Some(neurust_core::permission::NetworkScope::BrokeredDestinations) => Vec::new(),
+            Some(neurust_core::permission::NetworkScope::DirectPublic) => vec!["S-1-15-3-1"],
+            Some(neurust_core::permission::NetworkScope::PrivateOnly) => vec!["S-1-15-3-3"],
+            Some(neurust_core::permission::NetworkScope::Unrestricted) => {
                 vec!["S-1-15-3-1", "S-1-15-3-3"]
             }
         }
@@ -1086,7 +1086,7 @@ fn with_verified_image(
                         container,
                         sid,
                         workspace,
-                        neurust::tool::worker::WorkspaceAccess::None,
+                        neurust_core::tool::worker::WorkspaceAccess::None,
                         WorkspaceIsolation::Brokered,
                         &[],
                     )
@@ -1125,7 +1125,7 @@ fn verify_container_token(
     expected: windows_sys::Win32::Security::PSID,
     sid: &str,
     workspace: &std::path::Path,
-    access: neurust::tool::worker::WorkspaceAccess,
+    access: neurust_core::tool::worker::WorkspaceAccess,
     workspace_isolation: WorkspaceIsolation,
     expected_capabilities: &[windows_sys::Win32::Security::SID_AND_ATTRIBUTES],
 ) -> io::Result<()> {
@@ -1209,8 +1209,8 @@ fn verify_container_token(
         WorkspaceIsolation::DirectAcl => {
             if !matches!(
                 access,
-                neurust::tool::worker::WorkspaceAccess::ReadOnly
-                    | neurust::tool::worker::WorkspaceAccess::ReadWrite
+                neurust_core::tool::worker::WorkspaceAccess::ReadOnly
+                    | neurust_core::tool::worker::WorkspaceAccess::ReadWrite
             ) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -1226,7 +1226,7 @@ fn verify_container_token(
 fn verify_workspace_acl(
     token: &OwnedHandle,
     workspace: &std::path::Path,
-    access: neurust::tool::worker::WorkspaceAccess,
+    access: neurust_core::tool::worker::WorkspaceAccess,
 ) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -1263,7 +1263,7 @@ fn verify_workspace_acl(
         if !read {
             return Ok(false);
         }
-        if access == neurust::tool::worker::WorkspaceAccess::ReadWrite {
+        if access == neurust_core::tool::worker::WorkspaceAccess::ReadWrite {
             descriptor_allows(token, descriptor, FILE_GENERIC_WRITE)
         } else {
             Ok(true)
@@ -1761,7 +1761,7 @@ mod tests {
         let mut worker = spawn_worker(
             &sid,
             workspace.path(),
-            neurust::tool::worker::WorkspaceAccess::ReadOnly,
+            neurust_core::tool::worker::WorkspaceAccess::ReadOnly,
             workspace.path(),
             256 * 1024 * 1024,
             1,
@@ -1856,7 +1856,7 @@ mod tests {
         let error = match spawn_worker(
             &sid,
             workspace.path(),
-            neurust::tool::worker::WorkspaceAccess::ReadOnly,
+            neurust_core::tool::worker::WorkspaceAccess::ReadOnly,
             workspace.path(),
             256 * 1024 * 1024,
             1,
@@ -1911,7 +1911,7 @@ mod tests {
         let worker = spawn_worker(
             &sid,
             workspace.path(),
-            neurust::tool::worker::WorkspaceAccess::None,
+            neurust_core::tool::worker::WorkspaceAccess::None,
             workspace.path(),
             256 * 1024 * 1024,
             1,
@@ -1932,10 +1932,10 @@ mod tests {
             image: std::env::current_exe().expect("test executable"),
             sid: String::new(),
             workspace: workspace.path().to_path_buf(),
-            access: neurust::tool::worker::WorkspaceAccess::None,
+            access: neurust_core::tool::worker::WorkspaceAccess::None,
             scratch: workspace.path().to_path_buf(),
             egress_broker: false,
-            network_scope: Some(neurust::permission::NetworkScope::Unrestricted),
+            network_scope: Some(neurust_core::permission::NetworkScope::Unrestricted),
             entrypoint: WorkerEntrypoint::Standard,
             memory_bytes: 256 * 1024 * 1024,
             process_count: 1,
@@ -1982,17 +1982,17 @@ mod tests {
         let image = std::env::current_exe().expect("test executable");
 
         for scope in [
-            neurust::permission::NetworkScope::BrokeredDestinations,
-            neurust::permission::NetworkScope::DirectPublic,
-            neurust::permission::NetworkScope::PrivateOnly,
-            neurust::permission::NetworkScope::Unrestricted,
+            neurust_core::permission::NetworkScope::BrokeredDestinations,
+            neurust_core::permission::NetworkScope::DirectPublic,
+            neurust_core::permission::NetworkScope::PrivateOnly,
+            neurust_core::permission::NetworkScope::Unrestricted,
         ] {
             let worker = spawn_worker_for_image(WindowsWorkerLaunch {
                 sandbox_mode: WorkerSandboxMode::AppContainer,
                 image: image.clone(),
                 sid: sid.clone(),
                 workspace: workspace.path().to_path_buf(),
-                access: neurust::tool::worker::WorkspaceAccess::None,
+                access: neurust_core::tool::worker::WorkspaceAccess::None,
                 scratch: workspace.path().to_path_buf(),
                 egress_broker: false,
                 network_scope: Some(scope),
@@ -2058,7 +2058,7 @@ mod tests {
             image: std::env::current_exe().expect("test executable"),
             sid,
             workspace: workspace.path().to_path_buf(),
-            access: neurust::tool::worker::WorkspaceAccess::ReadWrite,
+            access: neurust_core::tool::worker::WorkspaceAccess::ReadWrite,
             scratch: workspace.path().to_path_buf(),
             egress_broker: false,
             network_scope: None,

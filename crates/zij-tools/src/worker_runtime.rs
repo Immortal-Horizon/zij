@@ -6,23 +6,24 @@
 //! broker bridges.
 
 use crate::tool::{
-    Tool, edit::EditTool, glob::GlobTool, grep::GrepTool, patch::PatchTool, read::ReadTool,
-    shell::ShellTool, webfetch::WebFetchTool, websearch::WebSearchTool, write::WriteTool,
+    ZijToolDefinition, edit::EditTool, glob::GlobTool, grep::GrepTool, patch::PatchTool,
+    read::ReadTool, shell::ShellTool, webfetch::WebFetchTool, websearch::WebSearchTool,
+    write::WriteTool,
 };
 use futures_util::future::BoxFuture;
 use neurust_core::tool::ToolContext;
 use neurust_core::tool::ToolOutput;
 #[cfg(target_os = "linux")]
-use neurust_core::tool::worker::{
-    McpWorkerOutcome, McpWorkerRequest, McpWorkerResponse, read_mcp_request_or_eof,
-    write_mcp_response,
-};
+use neurust_core::tool::worker::{McpWorkerOutcome, McpWorkerRequest, McpWorkerResponse};
 use neurust_core::tool::worker::{
     PROTOCOL_VERSION, WorkerFailureKind, WorkerOutcome, WorkerRequest, WorkerResponse,
-    WorkspaceAccess, read_request_or_eof, write_response,
+    WorkspaceAccess,
 };
 #[cfg(target_os = "linux")]
-use neurust_core::tool::worker::{ScopedSocks5Proxy, start_scoped_socks5_proxy};
+use neurust_worker::{
+    ScopedSocks5Proxy, read_mcp_request_or_eof, start_scoped_socks5_proxy, write_mcp_response,
+};
+use neurust_worker::{read_request_or_eof, write_response};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -454,7 +455,7 @@ pub async fn run_shell_job_stdio_with_broker_and_host(
     use tokio::process::Command;
 
     let mut input = stdin();
-    let request = neurust_core::tool::worker::read_request(&mut input).await?;
+    let request = neurust_worker::read_request(&mut input).await?;
     validate_builtin_worker_request(&request)?;
     if request.tool.id != crate::worker::SHELL {
         return Err("shell job launcher received a non-shell request".into());
@@ -469,9 +470,10 @@ pub async fn run_shell_job_stdio_with_broker_and_host(
     host.prepare_broker_network()?;
     let proxy = start_egress_proxy(&request, broker).await?;
     let context = worker_context(&request, host.as_ref())?;
-    let shell_tool: Arc<dyn Tool> = Arc::new(ShellTool::new(config.config.clone()));
+    let shell_tool: Arc<dyn ZijToolDefinition> = Arc::new(ShellTool::new(config.config.clone()));
+    let shell_registration = crate::tool::registration(shell_tool);
     let hardlinked = neurust_core::tool::worker::hardlinked_write_targets(
-        shell_tool.as_ref(),
+        shell_registration.as_ref(),
         &context,
         &request.input,
     )?;
@@ -559,12 +561,12 @@ pub async fn run_shell_job_stdio_with_broker_and_host(
 }
 
 #[cfg(target_os = "linux")]
-fn zij_tools_shell_program(config: &neurust_core::config::ShellConfig) -> String {
+fn zij_tools_shell_program(config: &neurust_shell::ShellConfig) -> String {
     crate::tool::shell::shell_program(config)
 }
 
 #[cfg(target_os = "linux")]
-fn zij_tools_shell_args(config: &neurust_core::config::ShellConfig, command: &str) -> Vec<String> {
+fn zij_tools_shell_args(config: &neurust_shell::ShellConfig, command: &str) -> Vec<String> {
     crate::tool::shell::shell_args(config, command)
 }
 
@@ -738,7 +740,7 @@ async fn run_request_with_proxy(
         None
     };
 
-    let tool: Arc<dyn Tool> = match request.tool.id.as_str() {
+    let tool: Arc<dyn ZijToolDefinition> = match request.tool.id.as_str() {
         crate::worker::READ if request.tool.config.is_null() => Arc::new(ReadTool),
         crate::worker::GLOB if request.tool.config.is_null() => Arc::new(GlobTool),
         crate::worker::GREP if request.tool.config.is_null() => Arc::new(GrepTool),
@@ -868,8 +870,9 @@ async fn run_request_with_proxy(
             });
         }
     }
+    let tool_registration = crate::tool::registration(tool.clone());
     let hardlinked = match neurust_core::tool::worker::hardlinked_write_targets(
-        tool.as_ref(),
+        tool_registration.as_ref(),
         &context,
         &request.input,
     ) {
@@ -900,7 +903,7 @@ async fn run_request_with_proxy(
             ),
         });
     }
-    let result = tool.execute(&context, request.input.clone()).await;
+    let result = tool_registration.tool().execute(&context, request.input.clone()).await;
 
     if let Some(proxy) = call_proxy {
         proxy.abort();
@@ -975,7 +978,7 @@ async fn start_egress_proxy(
             let broker = Arc::clone(&broker);
             tokio::spawn(async move {
                 let Ok(broker) = broker.connect().await else { return };
-                let _ = neurust_core::tool::worker::serve_socks5_connection(
+                let _ = neurust_worker::serve_socks5_connection(
                     client,
                     broker,
                     &execution_id,
@@ -1279,6 +1282,7 @@ fn worker_context_with_preopened_roots(
     };
     Ok(ToolContext {
         workspace_fs,
+        output_store: None,
         session_id: request.session_id.clone(),
         message_id: request.call_id.clone(),
         call_id: request.call_id.clone(),
@@ -1290,7 +1294,6 @@ fn worker_context_with_preopened_roots(
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         identity: Arc::new(identity),
     })
 }
@@ -1411,9 +1414,8 @@ fn bounded_error(mut message: String) -> String {
 mod tests {
     use super::*;
     use neurust_core::tool::NetworkDestination;
-    use neurust_core::tool::worker::{
-        CapabilityManifest, DefaultResourceLimits, WorkerSpec, read_response, write_request,
-    };
+    use neurust_core::tool::worker::{CapabilityManifest, DefaultResourceLimits, WorkerSpec};
+    use neurust_worker::{read_response, write_request};
 
     #[test]
     fn host_filesystem_confinement_flag_is_exact() {

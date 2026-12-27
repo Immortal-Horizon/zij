@@ -63,7 +63,7 @@ pub fn backend(config_dir: &Path) -> Result<Backend, String> {
     }
     let contents =
         std::str::from_utf8(&bytes).map_err(|_| "credential store settings must be UTF-8")?;
-    let settings: Settings = neurust::config::parse_document(contents)?
+    let settings: Settings = neurust_core::config::parse_document(contents)?
         .try_into()
         .map_err(|_| "credential store settings require version and backend (config or keyring)")?;
     if settings.version != 1 {
@@ -104,11 +104,11 @@ pub enum SecretField {
 /// the keyring is healthy. An unavailable keyring is an error, never a reason
 /// to fall back to config.
 pub fn resolve_provider_secrets(
-    mut config: neurust::config::Config,
+    mut config: neurust_core::config::Config,
     backend: Backend,
     config_walk: &crate::config_model::ConfigWalk,
     workspace: &Path,
-) -> Result<neurust::config::Config, String> {
+) -> Result<neurust_core::config::Config, String> {
     if backend == Backend::Config {
         return Ok(config);
     }

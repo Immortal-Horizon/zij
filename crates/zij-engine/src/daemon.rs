@@ -110,10 +110,10 @@ mod tests {
 
     #[test]
     fn delegation_status_uses_live_state_and_latest_execution_event() {
-        let succeeded = neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED.to_owned();
-        let failed = neurust::bus::kind::SESSION_EXECUTION_FAILED.to_owned();
-        let interrupted = neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED.to_owned();
-        let started = neurust::bus::kind::SESSION_EXECUTION_STARTED.to_owned();
+        let succeeded = neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED.to_owned();
+        let failed = neurust_core::bus::kind::SESSION_EXECUTION_FAILED.to_owned();
+        let interrupted = neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED.to_owned();
+        let started = neurust_core::bus::kind::SESSION_EXECUTION_STARTED.to_owned();
 
         assert_eq!(
             delegation_status_from_event_kinds(true, std::slice::from_ref(&succeeded)),
@@ -170,11 +170,11 @@ mod tests {
 
     #[test]
     fn mcp_status_distinguishes_disabled_connected_failed_and_unavailable_servers() {
-        let config = toml::from_str::<neurust::config::Config>(
-            "[mcp.disabled]\nenabled = false\n\n[mcp.connected]\nenabled = true\n\n[mcp.failed]\nenabled = true\n\n[mcp.unavailable]\nenabled = true\n",
+        let raw = toml::from_str::<neurust_core::config::Config>(
+            "[extensions.zij.mcp.disabled]\nenabled = false\n\n[extensions.zij.mcp.connected]\nenabled = true\n\n[extensions.zij.mcp.failed]\nenabled = true\n\n[extensions.zij.mcp.unavailable]\nenabled = true\n",
         )
-        .expect("MCP fixture config")
-        .mcp;
+        .expect("MCP fixture config");
+        let config = zij_config::config_model::mcp_servers(&raw).expect("Zij MCP settings");
         let status = configured_mcp_server_status(
             &config,
             &std::collections::HashSet::from(["connected".to_owned()]),
@@ -353,7 +353,7 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
         let message_id = "msg_search_test";
@@ -470,7 +470,7 @@ mod tests {
             let lease = state.runtime(&path, "terminal").await.expect("runtime");
             lease
                 .manager
-                .create(neurust::session::CreateOptions::default())
+                .create(neurust_core::session::CreateOptions::default())
                 .await
                 .expect("session");
             state
@@ -485,7 +485,9 @@ mod tests {
         };
 
         state.revoke_workspace(&path).await.expect("stop workspace workers");
-        assert!(original.manager.create(neurust::session::CreateOptions::default()).await.is_err());
+        assert!(
+            original.manager.create(neurust_core::session::CreateOptions::default()).await.is_err()
+        );
         let reload_error = original.reload().await.expect_err("revoked runtime cannot reload");
         assert!(reload_error.contains("shutting down"), "unexpected reload error: {reload_error}");
         assert!(state.runtime(&path, "terminal").await.is_err());
@@ -598,7 +600,7 @@ mod tests {
         let second = state.runtime(&second_path, "terminal").await.expect("second runtime");
         let session = first
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session in first workspace");
 
@@ -612,7 +614,7 @@ mod tests {
                     selection,
                     agent: None,
                     model: None,
-                    permission_mode: neurust::permission::Mode::DenyAll,
+                    permission_mode: neurust_core::permission::Mode::DenyAll,
                 })
                 .await
                 .expect_err("a run must not cross workspace boundaries");
@@ -621,7 +623,7 @@ mod tests {
         }
         let unchanged =
             first.store.session(&session.id).expect("session remains readable").unwrap();
-        assert_eq!(unchanged.permission_mode, neurust::permission::Mode::Prompt);
+        assert_eq!(unchanged.permission_mode, neurust_core::permission::Mode::Prompt);
         state.shutdown_workspaces().await;
     }
 
@@ -685,7 +687,7 @@ mod tests {
         assert_eq!(response.status, "ok", "{}", response.data);
         let session =
             state.store.session(&session_id).expect("read session").expect("session exists");
-        assert_eq!(session.permission_mode, neurust::permission::Mode::AutoAccept);
+        assert_eq!(session.permission_mode, neurust_core::permission::Mode::AutoAccept);
         assert_eq!(response.data["permission_mode"], "auto_accept");
         state.shutdown_workspaces().await;
     }
@@ -704,7 +706,7 @@ mod tests {
     }
 
     async fn concurrent_prompt_rpc_keeps_each_requests_selected_mode_inner() {
-        use neurust::permission::Mode;
+        use neurust_core::permission::Mode;
         use tokio::task::JoinSet;
 
         let home = tempfile::tempdir().expect("user home");
@@ -742,7 +744,7 @@ mod tests {
                 let state = Arc::clone(&state);
                 let workspace = workspace_path.clone();
                 let session_id = session_id.clone();
-                let input = neurust::session::PromptInput {
+                let input = neurust_core::session::PromptInput {
                     id: Some(format!("rpc_{prefix}_{sequence}")),
                     text: format!("prompt {sequence}"),
                     ..Default::default()
@@ -776,7 +778,7 @@ mod tests {
         assert_eq!(items.len(), 24);
         let mut newest_snapshot = None;
         for item in items {
-            let prompt: neurust::session::PromptInput =
+            let prompt: neurust_core::session::PromptInput =
                 serde_json::from_str(&item.payload).expect("persisted prompt");
             let id = prompt.id.as_deref().expect("prompt id");
             let expected_mode = if id.starts_with("rpc_terminal_") {
@@ -971,7 +973,7 @@ mod tests {
             title: Some(title.to_owned()),
             agent_id: None,
             model_ref: None,
-            permission_mode: neurust::permission::Mode::DenyAll,
+            permission_mode: neurust_core::permission::Mode::DenyAll,
             policy_generation: 0,
             pinned: false,
             created_at: 1,
@@ -1249,20 +1251,20 @@ mod tests {
         use neurust_store::scheduled_tasks::RunState;
 
         assert_eq!(
-            recovered_task_outcome(neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED),
+            recovered_task_outcome(neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED),
             RunState::Succeeded,
         );
         assert_eq!(
-            recovered_task_outcome(neurust::bus::kind::SESSION_EXECUTION_FAILED),
+            recovered_task_outcome(neurust_core::bus::kind::SESSION_EXECUTION_FAILED),
             RunState::Failed,
         );
         assert_eq!(
-            recovered_task_outcome(neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED),
+            recovered_task_outcome(neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED),
             RunState::OutcomeUnknown,
         );
         assert_eq!(
             task_terminal_result(
-                neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED,
+                neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED,
                 &serde_json::json!({}),
             )
             .0,
@@ -1292,14 +1294,14 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
         let service = crate::run_service::RunService::new(&runtime);
         let mut cursor = runtime.manager.replay_cursor(&session.id).expect("initial cursor");
         let mut live_events = service.subscribe();
         runtime.bus.publish(
-            neurust::bus::kind::STEP_STARTED,
+            neurust_core::bus::kind::STEP_STARTED,
             Some(&session.id),
             serde_json::json!({"step": 1}),
         );
@@ -1310,11 +1312,11 @@ mod tests {
         assert!(matches!(
             live,
             crate::run_service::ExecutionObservation::Live(event)
-                if event.kind == neurust::bus::kind::STEP_STARTED
+                if event.kind == neurust_core::bus::kind::STEP_STARTED
         ));
 
         runtime.bus.publish(
-            neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED,
+            neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED,
             Some(&session.id),
             serde_json::json!({"reason": "simulated lost broadcast"}),
         );
@@ -1324,7 +1326,7 @@ mod tests {
         // while unrelated workspace events keep the broadcast channel active.
         let mut late_events = service.subscribe();
         runtime.bus.publish(
-            neurust::bus::kind::STEP_STARTED,
+            neurust_core::bus::kind::STEP_STARTED,
             Some("another-session"),
             serde_json::json!({"step": 1}),
         );
@@ -1335,7 +1337,7 @@ mod tests {
         let crate::run_service::ExecutionObservation::DurableTerminal(terminal) = terminal else {
             panic!("terminal event must be recovered from the durable log");
         };
-        assert_eq!(terminal.kind, neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED);
+        assert_eq!(terminal.kind, neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED);
         assert!(cursor > 0);
         assert_eq!(terminal.data["reason"], "simulated lost broadcast");
     }
@@ -1361,35 +1363,35 @@ mod tests {
             .expect("workspace runtime");
         let first = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("first session");
         let second = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("second session");
         let service = crate::run_service::RunService::new(&runtime);
-        let prompt = |text: &str| neurust::session::PromptInput {
+        let prompt = |text: &str| neurust_core::session::PromptInput {
             id: Some("sub_stable".to_owned()),
             text: text.to_owned(),
             ..Default::default()
         };
 
         service
-            .admit(&first.id, prompt("original"), Some(neurust::permission::Mode::DenyAll))
+            .admit(&first.id, prompt("original"), Some(neurust_core::permission::Mode::DenyAll))
             .await
             .expect("original admission");
         service
-            .admit(&first.id, prompt("original"), Some(neurust::permission::Mode::DenyAll))
+            .admit(&first.id, prompt("original"), Some(neurust_core::permission::Mode::DenyAll))
             .await
             .expect("same submission is a safe retry");
         let changed = service
-            .admit(&first.id, prompt("changed"), Some(neurust::permission::Mode::DenyAll))
+            .admit(&first.id, prompt("changed"), Some(neurust_core::permission::Mode::DenyAll))
             .await;
         assert!(matches!(changed, Err(error) if error.contains("different prompt input")));
         let cross_session = service
-            .admit(&second.id, prompt("original"), Some(neurust::permission::Mode::DenyAll))
+            .admit(&second.id, prompt("original"), Some(neurust_core::permission::Mode::DenyAll))
             .await;
         assert!(
             matches!(cross_session, Err(error) if error.contains("another session or operation"))
@@ -1415,7 +1417,7 @@ mod tests {
                 &second.id,
                 preflight_id,
                 "!echo should-not-run",
-                neurust::permission::Mode::Bypass,
+                neurust_core::permission::Mode::Bypass,
             )
             .await;
         assert!(matches!(preflight, Err(error) if error.contains("already bound to session")));
@@ -1628,7 +1630,7 @@ mod tests {
         let runs = store.claimable_task_runs(60_000, 30, 10).expect("queued runs");
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].state, neurust_store::scheduled_tasks::RunState::Queued);
-        let policy: neurust::permission::ToolAccessPolicy = serde_json::from_str(
+        let policy: neurust_core::permission::ToolAccessPolicy = serde_json::from_str(
             runs[0].effective_policy_json.as_deref().expect("persisted run policy"),
         )
         .expect("valid effective run policy");
@@ -1744,7 +1746,7 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
 
@@ -1791,7 +1793,7 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
 
@@ -1849,7 +1851,7 @@ mod tests {
             let runtime = state.runtime(&workspace_path, "terminal").await.expect("runtime");
             let session = runtime
                 .manager
-                .create(neurust::session::CreateOptions::default())
+                .create(neurust_core::session::CreateOptions::default())
                 .await
                 .expect("session");
 
@@ -1897,7 +1899,7 @@ mod tests {
         let runtime = state.runtime(&workspace_path, "terminal").await.expect("runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
         let plan = zij_protocol::coding_plan::Plan {
@@ -1985,7 +1987,7 @@ mod tests {
         let runtime = state.runtime(&workspace, "terminal").await.expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
         let modes = serde_json::json!({
@@ -2023,7 +2025,7 @@ mod tests {
         assert!(error.contains("acknowledgement"));
         assert_eq!(
             runtime.store.session_sandbox_modes(&session.id).unwrap()["shell"].mode,
-            neurust::permission::SandboxMode::Minimal
+            neurust_core::permission::SandboxMode::Minimal
         );
 
         runtime.config_walk.lock().unwrap().effective_security_policy.sandbox_mode_max =
@@ -2068,7 +2070,7 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
 
@@ -2163,7 +2165,7 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
 
@@ -2212,7 +2214,7 @@ mod tests {
             .expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
 
@@ -2443,7 +2445,7 @@ mod tests {
         let runtime = state.runtime(&workspace_path, "terminal").await.expect("workspace runtime");
         let session = runtime
             .manager
-            .create(neurust::session::CreateOptions::default())
+            .create(neurust_core::session::CreateOptions::default())
             .await
             .expect("session");
         let interaction = runtime.manager.interaction.clone();
@@ -2454,12 +2456,12 @@ mod tests {
             tokio::spawn(async move {
                 interaction
                     .ask(
-                        neurust::interaction::Asked {
+                        neurust_core::interaction::Asked {
                             id: "question_shared".into(),
                             session_id,
                             call_id: "call_shared".into(),
                             message_id: "message_shared".into(),
-                            questions: vec![neurust::interaction::Prompt {
+                            questions: vec![neurust_core::interaction::Prompt {
                                 question: "Choose a deployment target".into(),
                                 header: None,
                                 options: Vec::new(),
@@ -2539,7 +2541,7 @@ mod tests {
         let winning_answer = if first { "first UI" } else { "second UI" };
         assert_eq!(
             asker.await.expect("waiting question"),
-            neurust::interaction::Outcome::Answered(vec![winning_answer.into()]),
+            neurust_core::interaction::Outcome::Answered(vec![winning_answer.into()]),
         );
     }
 
@@ -2601,7 +2603,7 @@ mod tests {
             title: None,
             agent_id: None,
             model_ref: None,
-            permission_mode: neurust::permission::Mode::DenyAll,
+            permission_mode: neurust_core::permission::Mode::DenyAll,
             policy_generation: 0,
             pinned: false,
             created_at: 0,
@@ -2709,19 +2711,22 @@ mod tests {
         assert_eq!(create.permission_mode.as_deref(), Some("prompt"));
         assert_eq!(
             super::policy::session_mode(create.permission_mode.as_deref().unwrap()).unwrap(),
-            neurust::permission::Mode::Prompt
+            neurust_core::permission::Mode::Prompt
         );
         assert!(super::policy::session_mode("unexpected").is_err());
 
         let prompt = SessionPromptRequest {
-            input: serde_json::to_value(neurust::session::PromptInput::new("inspect the changes"))
-                .unwrap(),
+            input: serde_json::to_value(neurust_core::session::PromptInput::new(
+                "inspect the changes",
+            ))
+            .unwrap(),
             queue: true,
         };
         let prompt =
             serde_json::from_value::<SessionPromptRequest>(serde_json::to_value(prompt).unwrap())
                 .unwrap();
-        let input: neurust::session::PromptInput = serde_json::from_value(prompt.input).unwrap();
+        let input: neurust_core::session::PromptInput =
+            serde_json::from_value(prompt.input).unwrap();
         assert_eq!(input.text, "inspect the changes");
         assert!(prompt.queue);
 
@@ -2748,10 +2753,10 @@ mod tests {
     #[test]
     fn shell_outcome_protocol_preserves_neurust_wire_values() {
         for (wire, neurust) in [
-            (zij_protocol::ShellOutcome::Running, neurust::shell::Outcome::Running),
-            (zij_protocol::ShellOutcome::Exited(7), neurust::shell::Outcome::Exited(7)),
-            (zij_protocol::ShellOutcome::Killed, neurust::shell::Outcome::Killed),
-            (zij_protocol::ShellOutcome::Interrupted, neurust::shell::Outcome::Interrupted),
+            (zij_protocol::ShellOutcome::Running, neurust_shell::Outcome::Running),
+            (zij_protocol::ShellOutcome::Exited(7), neurust_shell::Outcome::Exited(7)),
+            (zij_protocol::ShellOutcome::Killed, neurust_shell::Outcome::Killed),
+            (zij_protocol::ShellOutcome::Interrupted, neurust_shell::Outcome::Interrupted),
         ] {
             assert_eq!(serde_json::to_value(wire).unwrap(), serde_json::to_value(neurust).unwrap());
         }

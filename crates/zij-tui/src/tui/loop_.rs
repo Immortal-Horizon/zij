@@ -290,7 +290,7 @@ fn drain_follow_events(
                 for permission in data["permissions"].as_array().into_iter().flatten() {
                     let event = followed_prompt_event(
                         permission,
-                        neurust::bus::kind::PERMISSION_ASKED,
+                        neurust_core::bus::kind::PERMISSION_ASKED,
                         session_id.as_deref(),
                     );
                     app.on_event(runtime, &event);
@@ -298,7 +298,7 @@ fn drain_follow_events(
                 for question in data["questions"].as_array().into_iter().flatten() {
                     let event = followed_prompt_event(
                         question,
-                        neurust::bus::kind::QUESTION_ASKED,
+                        neurust_core::bus::kind::QUESTION_ASKED,
                         session_id.as_deref(),
                     );
                     app.on_event(runtime, &event);
@@ -339,7 +339,7 @@ fn advance_follow_cursor(cursor: &mut i64, status: &str, data: &serde_json::Valu
     }
 }
 
-fn follow_event_is_new(cursor: i64, event: &neurust::bus::Event) -> bool {
+fn follow_event_is_new(cursor: i64, event: &neurust_core::bus::Event) -> bool {
     event.seq.is_none_or(|sequence| sequence > cursor)
 }
 
@@ -446,8 +446,8 @@ impl Drop for SuspendedTerminal<'_> {
     }
 }
 
-fn followed_event(value: &serde_json::Value) -> Option<neurust::bus::Event> {
-    Some(neurust::bus::Event {
+fn followed_event(value: &serde_json::Value) -> Option<neurust_core::bus::Event> {
+    Some(neurust_core::bus::Event {
         id: value.get("id")?.as_str()?.to_string(),
         created: value.get("created")?.as_u64()?,
         kind: value.get("type")?.as_str()?.to_string(),
@@ -462,8 +462,8 @@ fn followed_prompt_event(
     value: &serde_json::Value,
     kind: &str,
     session_id: Option<&str>,
-) -> neurust::bus::Event {
-    neurust::bus::Event {
+) -> neurust_core::bus::Event {
+    neurust_core::bus::Event {
         id: value.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
         created: 0,
         kind: kind.to_string(),
@@ -1770,7 +1770,7 @@ mod tests {
         advance_follow_cursor(&mut cursor, "live_event", &serde_json::json!({"seq": 8}));
         assert_eq!(cursor, 9);
 
-        let duplicate = neurust::bus::Event {
+        let duplicate = neurust_core::bus::Event {
             id: "evt_old".into(),
             created: 0,
             kind: "session.text.delta".into(),

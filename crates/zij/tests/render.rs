@@ -26,8 +26,8 @@ fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
         .collect()
 }
 
-fn event(kind: &str, data: serde_json::Value) -> neurust::bus::Event {
-    neurust::bus::Event {
+fn event(kind: &str, data: serde_json::Value) -> neurust_core::bus::Event {
+    neurust_core::bus::Event {
         id: "evt_1".into(),
         created: 0,
         kind: kind.to_string(),
@@ -235,10 +235,10 @@ fn a_session_left_running_is_marked_as_running() {
     let before = render(&mut app, 110, 24).join("\n");
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt".into(),
             created: 0,
-            kind: neurust::bus::kind::SESSION_EXECUTION_STARTED.into(),
+            kind: neurust_core::bus::kind::SESSION_EXECUTION_STARTED.into(),
             session_id: Some("ses_1".into()),
             data: json!({}),
             seq: None,

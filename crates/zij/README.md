@@ -49,5 +49,5 @@ Use `zij sessions`, `zij session <id>`, and `zij replay <id>` to
 inspect saved work. In the terminal interface, `/skills` opens the discovered
 skill picker. You can also refer to a skill by its `@name` in a prompt.
 
-The [github workspace README](https://github.com/Immortal-Horizon/picogent/blob/master/README.md)
+The [github workspace README](https://github.com/Immortal-Horizon/zij/blob/master/README.md)
 has the architecture overview and links to the project documentation.

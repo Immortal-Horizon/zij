@@ -1,6 +1,8 @@
 //! `shell`: run a command in the workspace.
 
-use super::{Tool, ToolContext, ToolOutput, object_schema, path_resource, resolve_path};
+use super::{
+    ToolContext, ToolOutput, ZijToolDefinition, object_schema, path_resource, resolve_path,
+};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
 use neurust_core::permission::CommandInvocation;
@@ -22,19 +24,20 @@ const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// platform default and no warning.
 #[derive(Default)]
 pub struct ShellTool {
-    config: neurust_core::config::ShellConfig,
+    config: neurust_shell::ShellConfig,
     worker_proxy: Option<String>,
+    shell: Option<neurust_shell::Shell>,
 }
 
 impl ShellTool {
     #[must_use]
-    pub fn new(config: neurust_core::config::ShellConfig) -> Self {
-        ShellTool { config, worker_proxy: None }
+    pub fn new(config: neurust_shell::ShellConfig) -> Self {
+        ShellTool { config, worker_proxy: None, shell: None }
     }
 
     /// The configuration this tool was built with, for a registry test.
     #[must_use]
-    pub fn config(&self) -> &neurust_core::config::ShellConfig {
+    pub fn config(&self) -> &neurust_shell::ShellConfig {
         &self.config
     }
 
@@ -44,9 +47,15 @@ impl ShellTool {
         self.worker_proxy = Some(proxy_url);
         self
     }
+
+    #[must_use]
+    pub fn with_service(mut self, shell: neurust_shell::Shell) -> Self {
+        self.shell = Some(shell);
+        self
+    }
 }
 
-impl Tool for ShellTool {
+impl ZijToolDefinition for ShellTool {
     fn name(&self) -> &'static str {
         "shell"
     }
@@ -192,7 +201,7 @@ impl Tool for ShellTool {
             let Some(command) =
                 command_text.or_else(|| structured.as_ref().map(|call| call.executable.as_str()))
             else {
-                return read_background(ctx, &input).await;
+                return read_background(ctx, &input, self.shell.as_ref()).await;
             };
             let command = command.to_string();
             if structured.is_some()
@@ -214,8 +223,15 @@ impl Tool for ShellTool {
                 .clamp(1, 600_000);
 
             if input.get("background").and_then(Value::as_bool).unwrap_or(false) {
-                return start_background(ctx, &self.config, command, workdir, input.get("timeout"))
-                    .await;
+                return start_background(
+                    ctx,
+                    &self.config,
+                    command,
+                    workdir,
+                    input.get("timeout"),
+                    self.shell.as_ref(),
+                )
+                .await;
             }
 
             let mut process = match &structured {
@@ -366,7 +382,7 @@ pub fn shell_permission_resource(command: &str) -> String {
 }
 
 #[must_use]
-pub fn shell_program(config: &neurust_core::config::ShellConfig) -> String {
+pub fn shell_program(config: &neurust_shell::ShellConfig) -> String {
     match &config.path {
         Some(path) if !path.trim().is_empty() => path.clone(),
         _ => default_shell_program().to_string(),
@@ -387,7 +403,7 @@ pub fn default_shell_program() -> &'static str {
 /// With no `args`, the style is chosen from the program name, so a configured
 /// `path` still gets correct flags rather than `sh -lc` for everything.
 #[must_use]
-pub fn shell_args(config: &neurust_core::config::ShellConfig, command: &str) -> Vec<String> {
+pub fn shell_args(config: &neurust_shell::ShellConfig, command: &str) -> Vec<String> {
     if !config.args.is_empty() {
         let mut args = config.args.clone();
         args.push(command.to_string());
@@ -409,12 +425,13 @@ pub fn shell_args(config: &neurust_core::config::ShellConfig, command: &str) -> 
 /// than one that never started it.
 async fn start_background(
     ctx: &ToolContext,
-    config: &neurust_core::config::ShellConfig,
+    config: &neurust_shell::ShellConfig,
     command: String,
     workdir: std::path::PathBuf,
     timeout: Option<&Value>,
+    shell: Option<&neurust_shell::Shell>,
 ) -> Result<ToolOutput> {
-    let Some(shell) = ctx.shell.clone() else {
+    let Some(shell) = shell else {
         return Err(Error::tool(
             "shell",
             "background execution needs a shell registry, and this call has none",
@@ -431,7 +448,7 @@ async fn start_background(
     let program = shell_program(config);
     let args = shell_args(config, &command);
     let job = shell
-        .start(neurust_core::shell::Start {
+        .start(neurust_shell::Start {
             session_id: ctx.session_id.clone(),
             command: command.clone(),
             workdir,
@@ -464,8 +481,12 @@ async fn start_background(
 }
 
 /// Reads a slice of a background job's output.
-async fn read_background(ctx: &ToolContext, input: &Value) -> Result<ToolOutput> {
-    let Some(shell) = ctx.shell.clone() else {
+async fn read_background(
+    _ctx: &ToolContext,
+    input: &Value,
+    shell: Option<&neurust_shell::Shell>,
+) -> Result<ToolOutput> {
+    let Some(shell) = shell else {
         return Err(Error::tool(
             "shell",
             "reading background output needs a shell registry, and this call has none",
@@ -484,10 +505,9 @@ async fn read_background(ctx: &ToolContext, input: &Value) -> Result<ToolOutput>
             )
         })?;
     let cursor = input.get("cursor").and_then(Value::as_u64).unwrap_or(0);
-    let limit = input
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(neurust_core::shell::READ_LIMIT as u64) as usize;
+    let limit =
+        input.get("limit").and_then(Value::as_u64).unwrap_or(neurust_shell::READ_LIMIT as u64)
+            as usize;
 
     let chunk = shell.output(id, cursor, limit).await.map_err(|err| Error::tool("shell", err))?;
     let job = shell
@@ -516,11 +536,11 @@ mod tests {
     fn ctx(cwd: &std::path::Path) -> ToolContext {
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_1".to_string(),
             message_id: "msg_1".to_string(),
             call_id: "call_1".to_string(),
@@ -646,10 +666,9 @@ mod tests {
 
     #[test]
     fn shell_args_match_the_program() {
-        let sh =
-            neurust_core::config::ShellConfig { path: Some("sh".into()), ..Default::default() };
+        let sh = neurust_shell::ShellConfig { path: Some("sh".into()), ..Default::default() };
         assert_eq!(shell_args(&sh, "echo hi"), vec!["-lc".to_string(), "echo hi".to_string()]);
-        let powershell = neurust_core::config::ShellConfig {
+        let powershell = neurust_shell::ShellConfig {
             path: Some("powershell.exe".into()),
             ..Default::default()
         };
@@ -666,7 +685,7 @@ mod tests {
     /// default and no warning.
     #[test]
     fn a_configured_path_and_args_are_used() {
-        let configured = neurust_core::config::ShellConfig {
+        let configured = neurust_shell::ShellConfig {
             path: Some("bash".into()),
             args: vec!["-c".into()],
             ..Default::default()
@@ -680,7 +699,7 @@ mod tests {
 
         // A configured path with no args still gets flags chosen from the
         // program, rather than `sh -lc` for everything.
-        let path_only = neurust_core::config::ShellConfig {
+        let path_only = neurust_shell::ShellConfig {
             path: Some("powershell.exe".into()),
             ..Default::default()
         };
@@ -690,7 +709,7 @@ mod tests {
         );
 
         // Unset means the platform default, unchanged.
-        let empty = neurust_core::config::ShellConfig::default();
+        let empty = neurust_shell::ShellConfig::default();
         assert_eq!(shell_program(&empty), default_shell_program());
         assert_eq!(
             shell_args(&empty, "echo hi"),
@@ -702,8 +721,7 @@ mod tests {
         );
 
         // A blank path is not a path.
-        let blank =
-            neurust_core::config::ShellConfig { path: Some("   ".into()), ..Default::default() };
+        let blank = neurust_shell::ShellConfig { path: Some("   ".into()), ..Default::default() };
         assert_eq!(shell_program(&blank), default_shell_program());
     }
 }

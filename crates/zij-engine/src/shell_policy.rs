@@ -1,7 +1,7 @@
 //! Host permission rules for Zij Agent's interactive shell tool.
 
-use neurust::config::{Effect, PermissionRule};
-use neurust::permission::RuleEffectPolicy;
+use neurust_core::config::{Effect, PermissionRule};
+use neurust_core::permission::RuleEffectPolicy;
 
 const SHELL_ACTION: &str = "shell";
 
@@ -25,10 +25,10 @@ fn contains_shell_operator(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neurust::bus::Bus;
-    use neurust::config::{Config, PermissionSpec};
-    use neurust::memory::Memory;
-    use neurust::permission::{Mode, Permissions, SessionPolicy};
+    use neurust_core::bus::Bus;
+    use neurust_core::config::{Config, PermissionSpec};
+    use neurust_core::memory::Memory;
+    use neurust_core::permission::{Mode, Permissions, SessionPolicy};
     use std::sync::Arc;
 
     fn effect(rules: &[(&str, &str, Effect)], action: &str, resource: &str) -> Effect {
@@ -60,7 +60,7 @@ mod tests {
             &permissions,
             SessionPolicy {
                 agent_id: "build".into(),
-                agent_mode: neurust::config::AgentMode::Primary,
+                agent_mode: neurust_core::config::AgentMode::Primary,
                 rules: Vec::new(),
                 project_id: "project".into(),
                 workspace_root: "/workspace".into(),

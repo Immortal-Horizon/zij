@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://picogent.dev/schema/v2.3.0.json",
+  "$id": "https://immortal-horizon.github.io/zij/schema/v2.3.0.json",
   "title": "Zij Agent configuration 2.3.0",
   "description": "Schema for Zij Agent user and workspace TOML configuration after TOML values are represented as JSON data. All fields are optional and use runtime defaults when omitted. Administrator-owned security policy uses the separate system schema.",
   "type": "object",
@@ -483,9 +483,14 @@
     },
     "zij_extension": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
-        "tui": { "$ref": "#/$defs/zij_tui" }
+        "tui": { "$ref": "#/$defs/zij_tui" },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/mcp_server" }
+        },
+        "shell": { "$ref": "#/$defs/shell" }
       }
     },
     "config_properties": {
@@ -512,9 +517,6 @@
         },
         "disabled_providers": {
           "$ref": "#/$defs/string_array"
-        },
-        "shell": {
-          "$ref": "#/$defs/shell"
         },
         "formatter": {
           "anyOf": [
@@ -559,12 +561,6 @@
         "tools": {
           "$ref": "#/$defs/tools"
         },
-        "mcp": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/mcp_server"
-          }
-        },
         "extensions": {
           "type": "object",
           "description": "Host-owned TOML settings keyed by host ID.",
@@ -591,7 +587,7 @@
       "type": "object",
       "properties": {
         "$schema": {
-          "const": "https://picogent.dev/schema/v2.3.0.json"
+          "const": "https://immortal-horizon.github.io/zij/schema/v2.3.0.json"
         }
       }
     }

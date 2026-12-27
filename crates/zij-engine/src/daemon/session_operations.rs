@@ -19,9 +19,9 @@ pub(super) async fn permission_reply(
         .ok_or_else(|| "permission.reply requires a reply".to_string())?;
     if !matches!(
         reply,
-        neurust::permission::REPLY_ONCE
-            | neurust::permission::REPLY_ALWAYS
-            | neurust::permission::REPLY_REJECT
+        neurust_core::permission::REPLY_ONCE
+            | neurust_core::permission::REPLY_ALWAYS
+            | neurust_core::permission::REPLY_REJECT
     ) {
         return Err("permission reply must be once, always, or reject".to_string());
     }
@@ -70,7 +70,7 @@ pub(super) async fn create_session_in_daemon(
     }
     let session = runtime
         .manager
-        .create(neurust::session::CreateOptions {
+        .create(neurust_core::session::CreateOptions {
             id: None,
             title: request.title,
             agent: request.agent,
@@ -138,7 +138,7 @@ pub(super) async fn session_prompt_layers_in_daemon(
             .await
             .map_err(|error| error.to_string())?;
     } else if let Some(data) = update {
-        let layers: neurust::prompt::PromptLayers = serde_json::from_value(data)
+        let layers: neurust_core::prompt::PromptLayers = serde_json::from_value(data)
             .map_err(|error| format!("invalid session prompt layers: {error}"))?;
         layers.validate().map_err(|error| error.to_string())?;
         runtime
@@ -200,7 +200,7 @@ pub(super) async fn session_shell_egress_in_daemon(
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Update {
-            destinations: Vec<neurust::tool::NetworkDestination>,
+            destinations: Vec<neurust_core::tool::NetworkDestination>,
         }
         let Update { mut destinations } = serde_json::from_value(data)
             .map_err(|error| format!("invalid session shell egress list: {error}"))?;
@@ -280,7 +280,7 @@ pub(super) async fn session_sandbox_modes_in_daemon(
             .map(|(capability, selection)| {
                 (
                     capability.as_key().to_owned(),
-                    neurust::permission::SandboxSelection {
+                    neurust_core::permission::SandboxSelection {
                         mode: selection.mode.to_neurust(),
                         acknowledged: selection.acknowledged,
                         network_scope: selection
@@ -315,28 +315,28 @@ pub(super) async fn session_sandbox_modes_in_daemon(
                 capability,
                 zij_config::security_policy::SandboxSelection {
                     mode: match selection.mode {
-                        neurust::permission::SandboxMode::Secure => {
+                        neurust_core::permission::SandboxMode::Secure => {
                             zij_config::security_policy::SandboxMode::Secure
                         }
-                        neurust::permission::SandboxMode::Minimal => {
+                        neurust_core::permission::SandboxMode::Minimal => {
                             zij_config::security_policy::SandboxMode::Minimal
                         }
-                        neurust::permission::SandboxMode::Off => {
+                        neurust_core::permission::SandboxMode::Off => {
                             zij_config::security_policy::SandboxMode::Off
                         }
                     },
                     acknowledged: selection.acknowledged,
                     network_scope: selection.network_scope.map(|scope| match scope {
-                        neurust::permission::NetworkScope::BrokeredDestinations => {
+                        neurust_core::permission::NetworkScope::BrokeredDestinations => {
                             zij_config::security_policy::NetworkScope::BrokeredDestinations
                         }
-                        neurust::permission::NetworkScope::DirectPublic => {
+                        neurust_core::permission::NetworkScope::DirectPublic => {
                             zij_config::security_policy::NetworkScope::DirectPublic
                         }
-                        neurust::permission::NetworkScope::PrivateOnly => {
+                        neurust_core::permission::NetworkScope::PrivateOnly => {
                             zij_config::security_policy::NetworkScope::PrivateOnly
                         }
-                        neurust::permission::NetworkScope::Unrestricted => {
+                        neurust_core::permission::NetworkScope::Unrestricted => {
                             zij_config::security_policy::NetworkScope::Unrestricted
                         }
                     }),
@@ -412,10 +412,10 @@ pub(super) async fn session_shell_jobs_in_daemon(
     workspace: &str,
     mode: &str,
     session_id: &str,
-) -> Result<Vec<neurust::shell::Job>, String> {
+) -> Result<Vec<neurust_shell::Job>, String> {
     let runtime = state.runtime(workspace, mode).await?;
     let session = session_in_workspace(&runtime, session_id)?;
-    Ok(runtime.manager.shell.list(Some(&session.id)).await)
+    Ok(runtime.shell.list(Some(&session.id)).await)
 }
 
 pub(super) async fn session_shell_output_in_daemon(
@@ -429,19 +429,19 @@ pub(super) async fn session_shell_output_in_daemon(
 ) -> Result<zij_protocol::ShellChunk, String> {
     let runtime = state.runtime(workspace, mode).await?;
     let session = session_in_workspace(&runtime, session_id)?;
-    let jobs = runtime.manager.shell.list(Some(&session.id)).await;
+    let jobs = runtime.shell.list(Some(&session.id)).await;
     if !jobs.iter().any(|job| job.id == job_id) {
         return Err(format!("shell job `{job_id}` not found in this session"));
     }
     if limit == 0 || limit > 256 * 1024 {
         return Err("shell output limit must be between 1 and 262144 bytes".to_string());
     }
-    let chunk = runtime.manager.shell.output(job_id, cursor, limit).await?;
+    let chunk = runtime.shell.output(job_id, cursor, limit).await?;
     let outcome = match chunk.outcome {
-        neurust::shell::Outcome::Running => zij_protocol::ShellOutcome::Running,
-        neurust::shell::Outcome::Exited(code) => zij_protocol::ShellOutcome::Exited(code),
-        neurust::shell::Outcome::Killed => zij_protocol::ShellOutcome::Killed,
-        neurust::shell::Outcome::Interrupted => zij_protocol::ShellOutcome::Interrupted,
+        neurust_shell::Outcome::Running => zij_protocol::ShellOutcome::Running,
+        neurust_shell::Outcome::Exited(code) => zij_protocol::ShellOutcome::Exited(code),
+        neurust_shell::Outcome::Killed => zij_protocol::ShellOutcome::Killed,
+        neurust_shell::Outcome::Interrupted => zij_protocol::ShellOutcome::Interrupted,
     };
     Ok(zij_protocol::ShellChunk {
         text: chunk.text,
@@ -460,11 +460,11 @@ pub(super) async fn session_shell_kill_in_daemon(
 ) -> Result<bool, String> {
     let runtime = state.runtime(workspace, mode).await?;
     let session = session_in_workspace(&runtime, session_id)?;
-    let jobs = runtime.manager.shell.list(Some(&session.id)).await;
+    let jobs = runtime.shell.list(Some(&session.id)).await;
     if !jobs.iter().any(|job| job.id == job_id) {
         return Err(format!("shell job `{job_id}` not found in this session"));
     }
-    Ok(runtime.manager.shell.kill(job_id).await)
+    Ok(runtime.shell.kill(job_id).await)
 }
 
 pub(super) async fn session_replay_in_daemon(
@@ -481,7 +481,7 @@ pub(super) async fn session_replay_in_daemon(
         .map_err(|err| err.to_string())?
         .filter(|session| session.project_id == runtime.project);
     let Some(session) = session else {
-        return serde_json::to_value(neurust::log::EventPage::default())
+        return serde_json::to_value(neurust_core::log::EventPage::default())
             .map_err(|err| err.to_string());
     };
     let page = runtime.manager.replay(&session.id, after).map_err(|err| err.to_string())?;
@@ -642,13 +642,17 @@ pub(super) fn delegation_status_from_event_kinds(
         .iter()
         .rev()
         .find_map(|kind| match kind.as_str() {
-            neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED => Some(DelegationStatus::Succeeded),
-            neurust::bus::kind::SESSION_EXECUTION_FAILED => Some(DelegationStatus::Failed),
-            neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED => {
+            neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED => {
+                Some(DelegationStatus::Succeeded)
+            }
+            neurust_core::bus::kind::SESSION_EXECUTION_FAILED => Some(DelegationStatus::Failed),
+            neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED => {
                 Some(DelegationStatus::Interrupted)
             }
-            neurust::bus::kind::SESSION_EXECUTION_STARTED
-            | neurust::bus::kind::SESSION_EXECUTION_RECOVERED => Some(DelegationStatus::Unknown),
+            neurust_core::bus::kind::SESSION_EXECUTION_STARTED
+            | neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED => {
+                Some(DelegationStatus::Unknown)
+            }
             _ => None,
         })
         .unwrap_or(DelegationStatus::Idle)
@@ -673,10 +677,10 @@ pub(super) async fn prompt_session_in_daemon(
         .set_session_egress_allowlist(session_id, shell_egress)
         .await
         .map_err(|error| error.to_string())?;
-    let mut input: neurust::session::PromptInput = serde_json::from_value(request.input)
+    let mut input: neurust_core::session::PromptInput = serde_json::from_value(request.input)
         .map_err(|err| format!("invalid session.prompt input: {err}"))?;
     if request.queue {
-        input.delivery = neurust::log::Delivery::Queue;
+        input.delivery = neurust_core::log::Delivery::Queue;
     }
     let _admission = crate::run_service::RunService::new(&runtime)
         .admit(&session.id, input, Some(selected_mode))
@@ -830,7 +834,7 @@ pub(super) async fn interrupt_session_in_daemon(
 ) -> Result<serde_json::Value, String> {
     let runtime = state.runtime(workspace, mode).await?;
     let session = session_in_workspace(&runtime, session_id)?;
-    runtime.manager.interrupt(&session.id).await.map_err(|err| err.to_string())?;
+    runtime.interrupt_session(&session.id).await?;
     Ok(serde_json::json!({"accepted": true}))
 }
 
@@ -843,7 +847,7 @@ pub(super) async fn close_session_in_daemon(
     let runtime = state.runtime(workspace, mode).await?;
     let session = session_in_workspace(&runtime, session_id)?;
     if runtime.manager.is_running(&session.id) {
-        runtime.manager.interrupt(&session.id).await.map_err(|error| error.to_string())?;
+        runtime.interrupt_session(&session.id).await?;
         runtime.manager.await_idle(&session.id).await.map_err(|error| error.to_string())?;
     }
     runtime
@@ -954,8 +958,10 @@ pub(super) async fn interaction_answer(
     )
     .map_err(|err| format!("invalid question outcome: {err}"))?;
     let outcome = match answer {
-        InteractionAnswer::Answered { answers } => neurust::interaction::Outcome::Answered(answers),
-        InteractionAnswer::Cancelled => neurust::interaction::Outcome::Cancelled,
+        InteractionAnswer::Answered { answers } => {
+            neurust_core::interaction::Outcome::Answered(answers)
+        }
+        InteractionAnswer::Cancelled => neurust_core::interaction::Outcome::Cancelled,
     };
     let runtime = state.runtime(workspace, "terminal").await?;
     Ok(runtime.manager.interaction.answer(id, outcome).await)

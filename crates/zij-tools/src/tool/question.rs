@@ -21,7 +21,7 @@
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolOutput};
+use super::{ToolContext, ToolOutput, ZijToolDefinition};
 use neurust_core::error::Result;
 use neurust_core::interaction::{Asked, Choice, Outcome, Prompt};
 
@@ -33,7 +33,7 @@ const MAX_QUESTIONS: usize = 5;
 
 pub struct QuestionTool;
 
-impl Tool for QuestionTool {
+impl ZijToolDefinition for QuestionTool {
     fn name(&self) -> &'static str {
         "question"
     }

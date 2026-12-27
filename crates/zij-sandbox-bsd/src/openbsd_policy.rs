@@ -1,6 +1,6 @@
 #![cfg_attr(not(target_os = "openbsd"), allow(dead_code))]
 
-use neurust::tool::worker::WorkspaceAccess;
+use neurust_core::tool::worker::WorkspaceAccess;
 use std::ffi::CStr;
 
 pub const WORKSPACE_ACCESS_ENV: &str = "NEURUST_OPENBSD_WORKSPACE_ACCESS";
@@ -58,7 +58,7 @@ mod tests {
         READ_ONLY_PROMISES, READ_WRITE_PROMISES, SUPPORTED_WORKERS, call_access_matches_launch,
         parse_workspace_access, policy_for, workspace_access_value,
     };
-    use neurust::tool::worker::WorkspaceAccess;
+    use neurust_core::tool::worker::WorkspaceAccess;
 
     #[test]
     fn workspace_access_environment_is_explicit_and_closed() {

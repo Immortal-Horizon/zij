@@ -3,7 +3,7 @@
 //! Each test drives the real production path. This test exercises the path
 //! where a correct `window()` had never been called.
 
-use neurust::util::wildcard_match;
+use zij_tools::util::wildcard_match;
 
 /// FINDING (high, FIXED — 2.16): permission rules are matched against the
 /// **normalized resolved** path, so `..` is folded away before a path becomes a
@@ -11,7 +11,7 @@ use neurust::util::wildcard_match;
 #[test]
 fn dot_dot_does_not_escape_a_scoped_path_allow_rule() {
     assert!(wildcard_match("src/main.rs", "src/**"));
-    let resolved = neurust::tool::resolve_path(
+    let resolved = neurust_core::tool::resolve_path(
         std::path::Path::new("/w/app"),
         std::path::Path::new("/home/test"),
         "src/../../../../etc/passwd",

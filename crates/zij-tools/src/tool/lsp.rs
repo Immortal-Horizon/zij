@@ -1,13 +1,14 @@
 //! Read-only language-server tools and their one-shot worker entry point.
 
+use crate::tool::{ToolContext, ToolOutput, ZijToolDefinition, registration};
 use futures_util::future::BoxFuture;
 use neurust_core::error::Error;
 use neurust_core::error::Result as NeurustResult;
 use neurust_core::tool::worker::{
     DefaultResourceLimits, PROTOCOL_VERSION, WorkerFailureKind, WorkerOutcome, WorkerRequest,
-    WorkerResponse, WorkerSpec, WorkspaceAccess, read_request_or_eof, write_response,
+    WorkerResponse, WorkerSpec, WorkspaceAccess,
 };
-use neurust_core::tool::{Tool, ToolContext, ToolOutput};
+use neurust_worker::{read_request_or_eof, write_response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
@@ -85,7 +86,7 @@ const KNOWN_SERVERS: &[KnownServer] = &[
 
 /// Finds supported language-server executables on the daemon's inherited PATH.
 /// No binary is downloaded and no server starts until the model calls its tool.
-pub fn discover() -> std::result::Result<Vec<Arc<dyn Tool>>, String> {
+pub fn discover() -> std::result::Result<Vec<Arc<neurust_core::tool::ToolRegistration>>, String> {
     #[cfg(any(target_os = "linux", windows))]
     {
         discover_in_path(&std::env::var_os("PATH").unwrap_or_default())
@@ -99,7 +100,7 @@ pub fn discover() -> std::result::Result<Vec<Arc<dyn Tool>>, String> {
 #[cfg(any(target_os = "linux", windows, test))]
 fn discover_in_path(
     path_value: &std::ffi::OsStr,
-) -> std::result::Result<Vec<Arc<dyn Tool>>, String> {
+) -> std::result::Result<Vec<Arc<neurust_core::tool::ToolRegistration>>, String> {
     let directories = std::env::split_paths(path_value).collect::<Vec<_>>();
     let mut discovered = Vec::new();
     for known in KNOWN_SERVERS {
@@ -113,7 +114,7 @@ fn discover_in_path(
             language_id: known.language_id.to_owned(),
             extensions: known.extensions.iter().map(|extension| (*extension).to_owned()).collect(),
         };
-        discovered.push(Arc::new(LspTool::new(config)) as Arc<dyn Tool>);
+        discovered.push(registration(Arc::new(LspTool::new(config))));
         if discovered.len() > MAX_SERVERS {
             return Err(format!("more than {MAX_SERVERS} language servers were discovered"));
         }
@@ -159,7 +160,7 @@ impl LspTool {
     }
 }
 
-impl Tool for LspTool {
+impl ZijToolDefinition for LspTool {
     fn name(&self) -> &'static str {
         self.tool_name
     }

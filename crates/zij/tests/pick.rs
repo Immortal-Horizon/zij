@@ -362,7 +362,7 @@ fn an_optimistic_row_becomes_pickable_once_it_has_an_id() {
 
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
             kind: "message.updated".into(),

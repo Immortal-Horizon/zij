@@ -38,7 +38,10 @@ crates and paths as they were then. The core's half of them moved with the code.
 defines Zij Agent's terminal theme and layout preferences. Zij Agent stores them
 under `[extensions.zij.tui]`; Neurust preserves namespaced host tables and
 validates only its own engine and tool settings. The former top-level `theme`
-and `[tui]` keys are rejected with a migration hint.
+and `[tui]` keys are rejected with a migration hint. Shell launch settings are
+also host-owned and now live under `[extensions.zij.shell]`; the former root
+`[shell]` table and root `mcp` table are no longer part of the Neurust config
+surface. MCP server configuration remains under `[extensions.zij.mcp]`.
 
 **Configuration keys now follow TOML naming.** User, workspace, and
 administrator configuration use snake_case consistently across Zij Agent and
@@ -351,5 +354,5 @@ that promise for three surfaces, and backs two of them with tests:
 
 ---
 
-[Unreleased]: https://github.com/SurenaSKQ/picogent/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/SurenaSKQ/picogent/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Immortal-Horizon/zij/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Immortal-Horizon/zij/releases/tag/v1.0.0

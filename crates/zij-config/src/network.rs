@@ -1,4 +1,4 @@
-use neurust::tool::NetworkDestination;
+use neurust_core::tool::NetworkDestination;
 
 pub fn validate_destination(destination: &NetworkDestination) -> Result<(), String> {
     let host = destination.host.as_str();

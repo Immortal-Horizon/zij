@@ -239,7 +239,7 @@ fn a_permission_prompt_takes_every_key() {
     app.session_id = Some("ses_test".into());
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
             kind: "permission.asked".into(),
@@ -268,7 +268,7 @@ fn a_question_outranks_a_permission_prompt() {
     app.session_id = Some("ses_test".into());
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
             kind: "permission.asked".into(),
@@ -280,7 +280,7 @@ fn a_question_outranks_a_permission_prompt() {
     );
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_2".into(),
             created: 0,
             kind: "question.asked".into(),
@@ -308,7 +308,7 @@ fn ctrl_c_quits_even_with_a_prompt_open() {
     app.session_id = Some("ses_test".into());
     app.on_event(
         &harness.runtime,
-        &neurust::bus::Event {
+        &neurust_core::bus::Event {
             id: "evt_1".into(),
             created: 0,
             kind: "permission.asked".into(),

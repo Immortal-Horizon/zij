@@ -11,17 +11,17 @@ use crate::openbsd_policy::{
     policy_for, workspace_access_value,
 };
 use futures_util::future::BoxFuture;
-use neurust::error::Error;
-use neurust::sandbox::{
+use neurust_core::error::Error;
+use neurust_core::sandbox::{
     SandboxAttestation, SandboxBackend, SandboxCallAttestation, SandboxCallRequirements,
     SandboxLaunchSpec, SandboxRequirements, SandboxWorkerKind, SandboxedWorker,
 };
-use neurust::tool::worker::{
-    WorkerRequest, WorkerResponse, WorkspaceAccess, read_response, write_request,
+use neurust_core::tool::worker::{WorkerRequest, WorkerResponse, WorkspaceAccess};
+use neurust_core::tool::{
+    ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, ToolRegistration,
+    WorkerCallIdentity,
 };
-use neurust::tool::{
-    Tool, ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, WorkerCallIdentity,
-};
+use neurust_worker::{read_response, write_request};
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::File;
@@ -180,7 +180,7 @@ pub struct OpenBsdExecutor;
 impl OpenBsdExecutor {
     async fn execute_worker(
         &self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &ToolContext,
         input: serde_json::Value,
         capabilities: ToolExecutionCapabilities,
@@ -212,14 +212,14 @@ impl OpenBsdExecutor {
             tool.as_ref(),
             input,
             WorkerCallIdentity {
-                execution_id: format!("exec_{}", neurust::id::ascending()),
+                execution_id: format!("exec_{}", neurust_core::id::ascending()),
                 fence_generation: 1,
                 session_id: context.session_id.clone(),
                 policy_generation: capabilities.policy_generation,
                 call_id: context.call_id.clone(),
             },
         )?;
-        if request.capabilities.sandbox_mode == neurust::permission::SandboxMode::Off {
+        if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
             return Err("OpenBSD has no verified unsandboxed worker route".into());
         }
         let workspace_origin = context
@@ -302,8 +302,8 @@ impl OpenBsdExecutor {
             Err(error) => return Err(append_cleanup_failure(error, cleanup)),
         };
         match response.outcome {
-            neurust::tool::worker::WorkerOutcome::Completed { output } => Ok(output),
-            neurust::tool::worker::WorkerOutcome::Failed { kind, message } => {
+            neurust_core::tool::worker::WorkerOutcome::Completed { output } => Ok(output),
+            neurust_core::tool::worker::WorkerOutcome::Failed { kind, message } => {
                 Err(format!("{kind:?}: {message}"))
             }
         }
@@ -313,15 +313,15 @@ impl OpenBsdExecutor {
 impl ToolExecutor for OpenBsdExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: serde_json::Value,
         capabilities: ToolExecutionCapabilities,
-    ) -> BoxFuture<'a, neurust::Result<ToolOutput>> {
+    ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
         Box::pin(async move {
             match zij_sandbox::worker_sandbox::execution_route(tool.as_ref(), &input) {
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::DaemonService => {
-                    return tool.execute_with_capabilities(context, input, capabilities).await;
+                    return tool.execute(context, input, capabilities).await;
                 }
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::Worker => {}
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::ContainerService => {
@@ -810,7 +810,7 @@ fn open_canonical_directory(path: &Path) -> Result<File, String> {
 }
 
 fn open_external_root(
-    root: &neurust::tool::worker::ExternalWorkspaceRoot,
+    root: &neurust_core::tool::worker::ExternalWorkspaceRoot,
     access: WorkspaceAccess,
 ) -> Result<File, String> {
     let canonical = root
@@ -828,8 +828,8 @@ fn open_external_root(
 }
 
 fn external_workspace_roots(
-    approved: &[neurust::tool::ApprovedExternalPath],
-) -> Result<Vec<neurust::tool::worker::ExternalWorkspaceRoot>, String> {
+    approved: &[neurust_core::tool::ApprovedExternalPath],
+) -> Result<Vec<neurust_core::tool::worker::ExternalWorkspaceRoot>, String> {
     approved
         .iter()
         .map(|grant| {
@@ -845,7 +845,7 @@ fn external_workspace_roots(
                 .strip_prefix(Path::new("/workspace"))
                 .map_err(|_| "external root alias is outside the workspace namespace".to_owned())?
                 .to_path_buf();
-            Ok(neurust::tool::worker::ExternalWorkspaceRoot {
+            Ok(neurust_core::tool::worker::ExternalWorkspaceRoot {
                 origin,
                 alias,
                 exact_file: metadata.is_file(),

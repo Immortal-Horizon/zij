@@ -1,16 +1,16 @@
-//! The utilities the tools share.
-//!
-//! The text helpers are the engine's: the runner and the MCP transport use
-//! them as much as the tools do, so they stayed where they were and are
-//! re-exported here. The patch format is the toolbox's, because only the patch
-//! tool reads one.
+pub mod bom;
+pub mod diff;
+pub mod fs;
+pub mod glob;
+pub mod text;
+pub mod wildcard;
 
-pub mod patch;
-
-pub use neurust_core::util::bom;
-pub use neurust_core::util::glob;
-pub use neurust_core::util::{
-    Bom, DiffLine, DiffOp, GlobOptions, LineDiff, collapse_middle, estimate_tokens,
-    fold_typography, format_line_numbers, glob_files, glob_paths, preview, render_diff_text,
-    truncate_bytes, truncate_lines, unified_diff, wildcard_match,
+pub use bom::Bom;
+pub use diff::{DiffLine, DiffOp, LineDiff, unified_diff};
+pub use glob::{GlobOptions, glob_files, glob_paths};
+pub use text::{
+    collapse_middle, estimate_tokens, fold_typography, format_line_numbers, preview,
+    render_diff_text, truncate_bytes, truncate_lines,
 };
+pub use wildcard::is_match as wildcard_match;
+pub mod patch;

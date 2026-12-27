@@ -49,7 +49,7 @@ pub(super) fn task_definitions(
 
 pub(super) fn load_live_task_instructions(
     task: &crate::scheduled_tasks::TaskDefinition,
-) -> Result<Vec<neurust::instructions::Instruction>, String> {
+) -> Result<Vec<neurust_core::instructions::Instruction>, String> {
     use crate::scheduled_tasks::{MAX_TASK_INSTRUCTION_BYTES, MAX_TASK_INSTRUCTION_FILE_BYTES};
     use std::io::Read;
 
@@ -127,7 +127,7 @@ pub(super) fn load_live_task_instructions(
                 task.id, MAX_TASK_INSTRUCTION_BYTES
             ));
         }
-        instructions.push(neurust::instructions::Instruction {
+        instructions.push(neurust_core::instructions::Instruction {
             path: canonical.clone(),
             name: canonical
                 .file_name()

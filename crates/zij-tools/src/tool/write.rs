@@ -1,7 +1,8 @@
 //! `write`: create or overwrite a file.
 
 use super::{
-    Tool, ToolContext, ToolOutput, object_schema, resolve_path, workspace_capability_path,
+    ToolContext, ToolOutput, ZijToolDefinition, object_schema, resolve_path,
+    workspace_capability_path,
 };
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
@@ -30,7 +31,7 @@ impl WriteTool {
     }
 }
 
-impl Tool for WriteTool {
+impl ZijToolDefinition for WriteTool {
     fn name(&self) -> &'static str {
         "write"
     }
@@ -315,11 +316,11 @@ mod tests {
     fn ctx(cwd: &Path) -> ToolContext {
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_1".to_string(),
             message_id: "msg_1".to_string(),
             call_id: "call_1".to_string(),

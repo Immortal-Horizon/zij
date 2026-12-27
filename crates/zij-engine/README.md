@@ -41,7 +41,7 @@ selected sandbox mode still apply. Network destinations are optional and are
 admitted under the active session or task policy. Reload the workspace config
 to add, change, or remove command tools.
 
-The [github workspace README](https://github.com/Immortal-Horizon/picogent/blob/master/README.md)
+The [github workspace README](https://github.com/Immortal-Horizon/zij/blob/master/README.md)
 has the architecture overview and links to the project documentation.
 
 ## Extension bundles

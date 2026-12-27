@@ -8,15 +8,17 @@
 //! wants an agent talking to its own service does not, and gets an engine with
 //! no tools in it.
 
-use neurust_core::config::{Config, SandboxConfig, ShellConfig, ToolsConfig};
+use neurust_core::config::{Config, SandboxConfig, ToolsConfig};
 use neurust_core::identity::Identity;
-use neurust_core::tool::Tool;
+use neurust_core::tool::ToolRegistration;
 use neurust_core::tool::ToolRegistry;
+use neurust_shell::ShellConfig;
 use std::sync::Arc;
 
 use crate::search;
 use crate::tool::{
-    edit, glob, grep, patch, question, read, sandbox, shell, task, webfetch, websearch, write,
+    edit, glob, grep, patch, question, read, registration, sandbox, shell, task, webfetch,
+    websearch, write,
 };
 
 /// The built-in tools, with no configuration applied.
@@ -86,10 +88,29 @@ pub fn from_config_with_consent(
         search::from_config(&config.websearch, &identity.user_agent()),
         consent,
         config.sandbox.clone(),
-        config.shell.clone(),
+        shell_config(config),
         config.tools,
         config.formatter.clone(),
         &identity.user_agent(),
+    )
+}
+
+#[must_use]
+pub fn from_config_with_consent_and_shell(
+    config: &Config,
+    consent: Option<Arc<search::consent::ConsentGate>>,
+    identity: &Identity,
+    shell_service: neurust_shell::Shell,
+) -> ToolRegistry {
+    builtin_with_shell_service(
+        search::from_config(&config.websearch, &identity.user_agent()),
+        consent,
+        config.sandbox.clone(),
+        shell_config(config),
+        config.tools,
+        config.formatter.clone(),
+        &identity.user_agent(),
+        Some(shell_service),
     )
 }
 
@@ -130,19 +151,49 @@ pub fn builtin_with_consent(
     config_formatter: neurust_core::config::FormatterConfig,
     user_agent: &str,
 ) -> ToolRegistry {
+    builtin_with_shell_service(
+        search,
+        consent,
+        sandbox,
+        config_shell,
+        config_tools,
+        config_formatter,
+        user_agent,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn builtin_with_shell_service(
+    search: search::Registry,
+    consent: Option<Arc<search::consent::ConsentGate>>,
+    sandbox: SandboxConfig,
+    config_shell: ShellConfig,
+    config_tools: ToolsConfig,
+    config_formatter: neurust_core::config::FormatterConfig,
+    user_agent: &str,
+    shell_service: Option<neurust_shell::Shell>,
+) -> ToolRegistry {
     let formatter = config_formatter;
-    let mut base: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(read::ReadTool),
-        Arc::new(write::WriteTool::new(formatter.clone())),
-        Arc::new(edit::EditTool::new(formatter.clone())),
-        Arc::new(patch::PatchTool::new(formatter)),
-        Arc::new(glob::GlobTool),
-        Arc::new(grep::GrepTool),
-        Arc::new(shell::ShellTool::new(config_shell.clone())),
-        Arc::new(webfetch::WebFetchTool::new(config_tools.webfetch_timeout_ms(), user_agent)),
-        Arc::new(sandbox::SandboxTool::new(sandbox)),
-        Arc::new(task::TaskTool),
-        Arc::new(question::QuestionTool),
+    let shell_tool = match shell_service {
+        Some(service) => shell::ShellTool::new(config_shell.clone()).with_service(service),
+        None => shell::ShellTool::new(config_shell.clone()),
+    };
+    let mut base: Vec<Arc<ToolRegistration>> = vec![
+        registration(Arc::new(read::ReadTool)),
+        registration(Arc::new(write::WriteTool::new(formatter.clone()))),
+        registration(Arc::new(edit::EditTool::new(formatter.clone()))),
+        registration(Arc::new(patch::PatchTool::new(formatter))),
+        registration(Arc::new(glob::GlobTool)),
+        registration(Arc::new(grep::GrepTool)),
+        registration(Arc::new(shell_tool)),
+        registration(Arc::new(webfetch::WebFetchTool::new(
+            config_tools.webfetch_timeout_ms(),
+            user_agent,
+        ))),
+        registration(Arc::new(sandbox::SandboxTool::new(sandbox))),
+        registration(Arc::new(task::TaskTool)),
+        registration(Arc::new(question::QuestionTool)),
     ];
     if search.enabled() {
         let registry = Arc::new(search);
@@ -150,7 +201,15 @@ pub fn builtin_with_consent(
             Some(gate) => websearch::WebSearchTool { registry, consent: Some(gate) },
             None => websearch::WebSearchTool { registry, consent: None },
         };
-        base.push(Arc::new(tool));
+        base.push(registration(Arc::new(tool)));
     }
     ToolRegistry::new(base)
+}
+
+fn shell_config(config: &Config) -> ShellConfig {
+    config
+        .extension("zij")
+        .and_then(|extension| extension.get("shell"))
+        .and_then(|value| value.clone().try_into::<ShellConfig>().ok())
+        .unwrap_or_default()
 }

@@ -64,7 +64,7 @@ impl Deref for WorkspaceLease {
 /// with a narrow per-path lifecycle gate.
 pub(super) struct WorkspaceHost {
     pub(super) path: PathBuf,
-    pub(super) bus: neurust::bus::Bus,
+    pub(super) bus: neurust_core::bus::Bus,
     pub(super) runtime: tokio::sync::OnceCell<Arc<crate::runtime::Runtime>>,
     pub(super) config: tokio::sync::Mutex<Option<zij_config::config_model::ConfigSnapshot>>,
 }
@@ -102,7 +102,7 @@ impl WorkspaceHostRegistry {
         let storage = neurust_store::ports::storage(store);
         let candidate = Arc::new(WorkspaceHost {
             path: workspace.clone(),
-            bus: neurust::bus::Bus::with_log(4096, storage.log().clone()),
+            bus: neurust_core::bus::Bus::with_log(4096, storage.log().clone()),
             runtime: tokio::sync::OnceCell::new(),
             config: tokio::sync::Mutex::new(None),
         });

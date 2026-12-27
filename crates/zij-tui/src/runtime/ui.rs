@@ -1,8 +1,8 @@
 use crate::settings::Settings;
-use neurust::command::Command;
-use neurust::config::Config;
-use neurust::session::{discover_commands, discover_skills};
-use neurust::skill::Skill;
+use neurust_core::command::Command;
+use neurust_core::config::Config;
+use neurust_core::skill::Skill;
+use neurust_core::workspace::WorkspaceContextProvider;
 use std::path::PathBuf;
 use std::sync::Arc;
 use zij_app_client::WorkspaceClient;
@@ -18,10 +18,10 @@ const MODEL_CATALOG_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 pub struct UiRuntime {
     pub cwd: PathBuf,
     client: WorkspaceClient,
-    pub identity: Arc<neurust::Identity>,
+    pub identity: Arc<neurust_core::Identity>,
     pub config_walk: std::sync::Mutex<ConfigWalk>,
     settings: std::sync::RwLock<Settings>,
-    model_catalog: std::sync::RwLock<Arc<neurust::catalog::Catalog>>,
+    model_catalog: std::sync::RwLock<Arc<neurust_core::catalog::Catalog>>,
     pub settings_problems: Vec<String>,
     skills: std::sync::RwLock<Vec<Skill>>,
     commands: std::sync::RwLock<Vec<Command>>,
@@ -72,8 +72,11 @@ impl UiRuntime {
         let config = config_walk.structured.clone();
         let (settings, settings_problems) = Settings::from_config(&config);
         let model_catalog = load_model_catalog(&identity);
-        let skills = discover_skills(&cwd, &cwd, &identity);
-        let commands = discover_commands(&cwd, &cwd, &identity);
+        let context_provider = neurust_workspace::FilesystemWorkspaceContext;
+        let asset_roots = config.dirs.clone();
+        let skills = context_provider.discover_skills(&cwd, &cwd, &identity, &asset_roots, None);
+        let commands =
+            neurust_workspace::discover_commands(&cwd, &cwd, &identity, &asset_roots, None);
         Ok(Self {
             cwd,
             client,
@@ -109,7 +112,7 @@ impl UiRuntime {
     }
 
     #[must_use]
-    pub fn model_catalog(&self) -> Arc<neurust::catalog::Catalog> {
+    pub fn model_catalog(&self) -> Arc<neurust_core::catalog::Catalog> {
         Arc::clone(&self.model_catalog.read().unwrap_or_else(|error| error.into_inner()))
     }
 
@@ -118,9 +121,13 @@ impl UiRuntime {
     /// # Errors
     ///
     /// Returns an error if the user cache cannot be updated.
-    pub fn install_model_catalog(&self, catalog: neurust::catalog::Catalog) -> Result<(), String> {
+    pub fn install_model_catalog(
+        &self,
+        catalog: neurust_core::catalog::Catalog,
+    ) -> Result<(), String> {
         let cache_dir = self.identity.paths().cache_dir.join("models");
-        catalog.write_cache(&cache_dir).map_err(|error| error.to_string())?;
+        neurust_providers::catalog::write_cache(&catalog, &cache_dir)
+            .map_err(|error| error.to_string())?;
         *self.model_catalog.write().map_err(|_| "model catalog is unavailable".to_string())? =
             Arc::new(catalog);
         Ok(())
@@ -155,8 +162,22 @@ impl UiRuntime {
         let config = walk.structured.clone();
         let settings = Settings::from_config(&config).0;
         let model_catalog = Arc::new(load_model_catalog(&self.identity));
-        let skills = discover_skills(&self.cwd, &self.cwd, &self.identity);
-        let commands = discover_commands(&self.cwd, &self.cwd, &self.identity);
+        let context_provider = neurust_workspace::FilesystemWorkspaceContext;
+        let asset_roots = config.dirs.clone();
+        let skills = context_provider.discover_skills(
+            &self.cwd,
+            &self.cwd,
+            &self.identity,
+            &asset_roots,
+            None,
+        );
+        let commands = neurust_workspace::discover_commands(
+            &self.cwd,
+            &self.cwd,
+            &self.identity,
+            &asset_roots,
+            None,
+        );
         *self.config_walk.lock().map_err(|_| "workspace config is unavailable".to_string())? = walk;
         *self.skills.write().map_err(|_| "workspace skills are unavailable".to_string())? = skills;
         *self.commands.write().map_err(|_| "workspace commands are unavailable".to_string())? =
@@ -169,8 +190,8 @@ impl UiRuntime {
     }
 }
 
-fn load_model_catalog(identity: &neurust::Identity) -> neurust::catalog::Catalog {
-    neurust::catalog::Catalog::load_cached(
+fn load_model_catalog(identity: &neurust_core::Identity) -> neurust_core::catalog::Catalog {
+    neurust_providers::catalog::load_cached(
         &identity.paths().cache_dir.join("models"),
         MODEL_CATALOG_MAX_AGE_SECS,
     )

@@ -27,9 +27,11 @@
 //! matcher, and comes back on write because the file had it — not because
 //! anything in the turn asked for it.
 
-use neurust::tool::{Tool, ToolContext};
+use neurust_core::tool::ToolContext;
+use neurust_core::workspace::WorkspaceContextProvider;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use zij_tools::tool::ZijToolDefinition;
 use zij_tools::tool::edit::EditTool;
 use zij_tools::tool::patch::PatchTool;
 use zij_tools::tool::read::ReadTool;
@@ -40,18 +42,18 @@ const BOM: &str = "\u{feff}";
 fn ctx(cwd: &Path) -> ToolContext {
     ToolContext {
         workspace_fs: None,
-        identity: std::sync::Arc::new(neurust::identity::Identity::anonymous()),
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_1".into(),
         message_id: "msg_1".into(),
         call_id: "call_1".into(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: cwd.to_path_buf(),
         workspace_root: cwd.to_path_buf(),
-        bus: neurust::bus::Bus::new(8),
+        bus: neurust_core::bus::Bus::new(8),
         permissions: None,
     }
 }
@@ -424,16 +426,15 @@ fn an_instruction_file_does_not_carry_a_marker_into_the_prompt() {
     bytes.extend_from_slice(b"Always run the tests.\n");
     std::fs::write(&path, bytes).unwrap();
 
-    let instruction = neurust::instructions::read(&path).expect("loaded");
+    let provider = neurust_workspace::FilesystemWorkspaceContext;
+    let identity = neurust_core::identity::Identity::anonymous();
+    let found = provider.discover_project_instructions(dir.path(), dir.path(), &identity, None);
+    let instruction = found.first().expect("loaded");
     assert!(!instruction.content.contains(BOM), "{:?}", instruction.content);
     assert_eq!(instruction.content, "Always run the tests.");
 
     // And the same through directory discovery, which is how it is actually
     // reached in a session.
-    let found = neurust::instructions::discover_in(
-        &[dir.path().to_path_buf()],
-        &neurust::identity::Identity::anonymous(),
-    );
     assert_eq!(found.len(), 1);
     assert!(!found[0].content.contains(BOM), "{:?}", found[0].content);
 }

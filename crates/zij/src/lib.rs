@@ -16,7 +16,7 @@ pub mod commands;
 use crate::cli::Cli;
 use zij_engine::runtime::FrontEnd;
 
-fn print_revert_report(report: &neurust::session::RevertReport) {
+fn print_revert_report(report: &neurust_core::session::RevertReport) {
     match &report.at {
         Some(from) => println!(
             "reverted {} from {from}: {} message(s) and {} part(s) removed",
@@ -855,7 +855,7 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
     }
     if let Some(cli::Commands::Revert { id, from }) = &args.command {
         let session = workspace_client(&cwd, endpoint_policy).attach_session(id.clone());
-        let report: neurust::session::RevertReport = serde_json::from_value(
+        let report: neurust_core::session::RevertReport = serde_json::from_value(
             tokio.block_on(session.mutate("revert", serde_json::json!({"from": from})))?,
         )
         .map_err(|error| format!("invalid revert response: {error}"))?;
@@ -864,7 +864,7 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
     }
     if let Some(cli::Commands::Undo { id }) = &args.command {
         let session = workspace_client(&cwd, endpoint_policy).attach_session(id.clone());
-        let report: neurust::session::UndoReport = serde_json::from_value(
+        let report: neurust_core::session::UndoReport = serde_json::from_value(
             tokio.block_on(session.mutate("undo_revert", serde_json::Value::Null))?,
         )
         .map_err(|error| format!("invalid undo response: {error}"))?;
@@ -1090,9 +1090,9 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
         &args.command
     {
         let mode = match front_end {
-            FrontEnd::Headless(neurust::permission::Mode::DenyAll) => "deny",
-            FrontEnd::Headless(neurust::permission::Mode::AutoAccept) => "auto",
-            FrontEnd::Headless(neurust::permission::Mode::Bypass) => "bypass",
+            FrontEnd::Headless(neurust_core::permission::Mode::DenyAll) => "deny",
+            FrontEnd::Headless(neurust_core::permission::Mode::AutoAccept) => "auto",
+            FrontEnd::Headless(neurust_core::permission::Mode::Bypass) => "bypass",
             FrontEnd::Headless(_) => unreachable!("run selects a known headless permission mode"),
             FrontEnd::Terminal => unreachable!("run always selects a headless front end"),
         };
@@ -1235,11 +1235,13 @@ fn run_model_discovery(
         cli::ModelSource::Catalog => {
             let catalog = if refresh {
                 let response = tokio.block_on(client.refresh_catalog())?;
-                serde_json::from_value::<neurust::catalog::Catalog>(response["catalog"].clone())
-                    .map_err(|error| format!("daemon returned an invalid model catalog: {error}"))?
+                serde_json::from_value::<neurust_core::catalog::Catalog>(
+                    response["catalog"].clone(),
+                )
+                .map_err(|error| format!("daemon returned an invalid model catalog: {error}"))?
             } else {
                 let cache_dir = zij_config::identity::identity().paths().cache_dir.clone();
-                neurust::catalog::Catalog::load_cached(&cache_dir, 86_400)
+                neurust_providers::catalog::load_cached(&cache_dir, 86_400)
             };
             let records = catalog
                 .all_models()
@@ -1989,11 +1991,11 @@ fn run_mcp_oauth_command(
     let config_dir = identity.paths().config_dir.clone();
     let backend = credential_store::backend(&config_dir)?;
     let config = config_model::ConfigWalk::load_client(&identity, workspace)?.structured;
+    let servers = config_model::mcp_servers(&config)?;
     let client = workspace_client(workspace, endpoint_policy);
     match command {
         cli::McpAuthCommands::Connect { server } => {
-            let server_config = config
-                .mcp
+            let server_config = servers
                 .get(server)
                 .ok_or_else(|| format!("remote MCP server `{server}` is not configured"))?;
             let server_url = server_config
@@ -2020,7 +2022,7 @@ fn run_mcp_oauth_command(
                 .await?;
                 client.set_config(
                     config_model::ConfigArea::Project,
-                    &format!("mcp.{server}.oauth_enabled"),
+                    &format!("extensions.zij.mcp.{server}.oauth_enabled"),
                     serde_json::json!(true),
                 )
                 .await?;
@@ -2032,8 +2034,7 @@ fn run_mcp_oauth_command(
             })
         }
         cli::McpAuthCommands::Status { server } => {
-            let server_config = config
-                .mcp
+            let server_config = servers
                 .get(server)
                 .ok_or_else(|| format!("MCP server `{server}` is not configured"))?;
             let server_url = server_config
@@ -2062,7 +2063,7 @@ fn run_mcp_oauth_command(
                 mcp_oauth_profile::delete(&config_dir, backend, server, workspace)?;
                 client.set_config(
                     config_model::ConfigArea::Project,
-                    &format!("mcp.{server}.oauth_enabled"),
+                    &format!("extensions.zij.mcp.{server}.oauth_enabled"),
                     serde_json::json!(false),
                 )
                 .await?;

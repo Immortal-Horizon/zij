@@ -1,6 +1,6 @@
 //! `grep`: search file contents, honoring .gitignore.
 
-use super::{Tool, ToolContext, ToolOutput, object_schema, resolve_path};
+use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema, resolve_path};
 use crate::util::GlobOptions;
 use futures_util::future::BoxFuture;
 use ignore::WalkBuilder;
@@ -11,7 +11,7 @@ use std::fmt::Write;
 
 pub struct GrepTool;
 
-impl Tool for GrepTool {
+impl ZijToolDefinition for GrepTool {
     fn name(&self) -> &'static str {
         "grep"
     }
@@ -241,11 +241,11 @@ mod tests {
     fn ctx(cwd: &std::path::Path) -> ToolContext {
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_1".to_string(),
             message_id: "msg_1".to_string(),
             call_id: "call_1".to_string(),

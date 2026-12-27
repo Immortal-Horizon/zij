@@ -24,7 +24,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolOutput, object_schema};
+use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema};
 use crate::search::consent::{Answer, Consent, ConsentGate};
 use crate::search::{Failure, Query, Registry, Selection};
 use neurust_core::error::{Error, Result};
@@ -53,7 +53,7 @@ impl WebSearchTool {
     }
 }
 
-impl Tool for WebSearchTool {
+impl ZijToolDefinition for WebSearchTool {
     fn name(&self) -> &'static str {
         "websearch"
     }
@@ -469,11 +469,11 @@ mod tests {
         let cwd = std::env::temp_dir();
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_search_test".into(),
             message_id: "msg_search_test".into(),
             call_id: "call_search_test".into(),

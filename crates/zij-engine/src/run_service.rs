@@ -5,9 +5,9 @@
 //! a durable session is resolved and a prompt is admitted to Neurust.
 
 use crate::runtime::Runtime;
-use neurust::bus::Event;
-use neurust::permission::Mode;
-use neurust::session::{CreateOptions, PromptInput};
+use neurust_core::bus::Event;
+use neurust_core::permission::Mode;
+use neurust_core::session::{CreateOptions, PromptInput};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -51,7 +51,7 @@ pub struct DurableTerminal {
 /// terminal state recovered from the event log is marked separately so
 /// callers can distinguish replay from responsive delivery.
 pub enum ExecutionObservation {
-    Live(neurust::bus::Event),
+    Live(neurust_core::bus::Event),
     DurableTerminal(DurableTerminal),
     Gap { skipped: u64 },
     Pending,
@@ -102,7 +102,7 @@ impl<'a> RunService<'a> {
         submission_id: &str,
         text: &str,
         mode: Mode,
-    ) -> Result<Option<neurust::command::Expansion>, String> {
+    ) -> Result<Option<neurust_core::command::Expansion>, String> {
         if submission_id.is_empty() || submission_id.len() > 128 {
             return Err("command expansion requires a valid submission ID".to_owned());
         }
@@ -146,7 +146,7 @@ impl<'a> RunService<'a> {
         }
 
         let submission_id =
-            request.submission_id.map(str::to_owned).unwrap_or_else(neurust::id::inbox);
+            request.submission_id.map(str::to_owned).unwrap_or_else(neurust_core::id::inbox);
         let _submission_guard = submission_lock(self.runtime, &submission_id)?.lock_owned().await;
         let existing_owner = existing_submission_owner(self.runtime, &submission_id)?;
         if let Some(owner) = &existing_owner
@@ -368,14 +368,14 @@ impl<'a> RunService<'a> {
         };
         if let Some(mode) = mode {
             match delivery {
-                neurust::log::Delivery::Queue => {
+                neurust_core::log::Delivery::Queue => {
                     manager.queue_with_mode(session_id, input, mode).await
                 }
                 _ => manager.prompt_with_mode(session_id, input, mode).await,
             }
         } else {
             match delivery {
-                neurust::log::Delivery::Queue => manager.queue(session_id, input).await,
+                neurust_core::log::Delivery::Queue => manager.queue(session_id, input).await,
                 _ => manager.prompt(session_id, input).await,
             }
         }
@@ -428,7 +428,7 @@ impl<'a> RunService<'a> {
     pub async fn install_tool_policy(
         &self,
         session_id: &str,
-        policy: neurust::permission::ToolAccessPolicy,
+        policy: neurust_core::permission::ToolAccessPolicy,
     ) -> Result<(), String> {
         self.runtime
             .manager
@@ -440,7 +440,7 @@ impl<'a> RunService<'a> {
     pub async fn install_instruction_snapshot(
         &self,
         session_id: &str,
-        instructions: Vec<neurust::instructions::Instruction>,
+        instructions: Vec<neurust_core::instructions::Instruction>,
     ) -> Result<(), String> {
         self.runtime
             .manager
@@ -453,7 +453,7 @@ impl<'a> RunService<'a> {
     /// caller's grace period. A false result means the caller must persist an
     /// uncertain outcome rather than treating the work as safely stopped.
     pub async fn interrupt_and_wait(&self, session_id: &str, grace: std::time::Duration) -> bool {
-        let _ = self.runtime.manager.interrupt(session_id).await;
+        let _ = self.runtime.interrupt_session(session_id).await;
         self.runtime.manager.await_idle_timeout(session_id, grace).await.is_ok()
     }
 
@@ -537,8 +537,15 @@ fn prompt_identity(input: &PromptInput) -> Result<serde_json::Value, String> {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum PreflightRecord {
-    Started { session_id: String, input_sha256: String },
-    Completed { session_id: String, input_sha256: String, expansion: neurust::command::Expansion },
+    Started {
+        session_id: String,
+        input_sha256: String,
+    },
+    Completed {
+        session_id: String,
+        input_sha256: String,
+        expansion: neurust_core::command::Expansion,
+    },
 }
 
 impl PreflightRecord {
@@ -552,7 +559,7 @@ impl PreflightRecord {
         self,
         session_id: &str,
         input_sha256: &str,
-    ) -> Result<neurust::command::Expansion, String> {
+    ) -> Result<neurust_core::command::Expansion, String> {
         match self {
             Self::Completed {
                 session_id: recorded_session,
@@ -682,8 +689,8 @@ async fn expand_command_once_locked(
     session_id: &str,
     submission_id: &str,
     text: &str,
-    commands: &[neurust::command::Command],
-) -> Result<Option<neurust::command::Expansion>, String> {
+    commands: &[neurust_core::command::Command],
+) -> Result<Option<neurust_core::command::Expansion>, String> {
     if submission_id.is_empty() || submission_id.len() > 128 {
         return Err("command expansion requires a valid submission ID".to_owned());
     }
@@ -698,15 +705,15 @@ async fn expand_command_once_locked(
             .map_err(|error| format!("cannot decode durable command preflight state: {error}"))?;
         return record.resolve(session_id, &input_sha256).map(Some);
     }
-    let Some(plan) = neurust::command::plan(text, commands) else {
+    let Some(plan) = neurust_core::command::plan(text, commands) else {
         return Ok(None);
     };
     let shell_steps = plan
         .segments
         .iter()
         .filter_map(|segment| match segment {
-            neurust::command::CommandSegment::Shell(command) => Some(command.clone()),
-            neurust::command::CommandSegment::Text(_) => None,
+            neurust_core::command::CommandSegment::Shell(command) => Some(command.clone()),
+            neurust_core::command::CommandSegment::Text(_) => None,
         })
         .collect::<Vec<_>>();
     if shell_steps.is_empty() {
@@ -737,13 +744,12 @@ async fn expand_command_once_locked(
         .map_err(|error| format!("cannot persist command preflight admission: {error}"))?;
     let mut outputs = Vec::with_capacity(shell_steps.len());
     for command in shell_steps {
-        outputs.push(
-            runtime
-                .manager
-                .preflight_shell(session_id, &command)
-                .await
-                .map_err(|error| error.to_string())?,
-        );
+        let part = runtime
+            .manager
+            .preflight_tool(session_id, "shell", serde_json::json!({"command": command}))
+            .await
+            .map_err(|error| error.to_string())?;
+        outputs.push(part.text.unwrap_or_default());
     }
     let expansion = plan
         .finish(&outputs)
@@ -764,30 +770,30 @@ async fn expand_command_once_locked(
     Ok(Some(expansion))
 }
 
-fn command_has_shell(text: &str, commands: &[neurust::command::Command]) -> bool {
-    neurust::command::plan(text, commands).is_some_and(|plan| {
+fn command_has_shell(text: &str, commands: &[neurust_core::command::Command]) -> bool {
+    neurust_core::command::plan(text, commands).is_some_and(|plan| {
         plan.segments
             .iter()
-            .any(|segment| matches!(segment, neurust::command::CommandSegment::Shell(_)))
+            .any(|segment| matches!(segment, neurust_core::command::CommandSegment::Shell(_)))
     })
 }
 
 fn is_terminal(kind: &str) -> bool {
     matches!(
         kind,
-        neurust::bus::kind::SESSION_EXECUTION_SUCCEEDED
-            | neurust::bus::kind::SESSION_EXECUTION_FAILED
-            | neurust::bus::kind::SESSION_EXECUTION_INTERRUPTED
+        neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED
+            | neurust_core::bus::kind::SESSION_EXECUTION_FAILED
+            | neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED
     )
 }
 
 #[cfg(test)]
 mod preflight_tests {
     use super::{PreflightRecord, prompt_identity};
-    use neurust::session::PromptInput;
+    use neurust_core::session::PromptInput;
 
-    fn expansion() -> neurust::command::Expansion {
-        neurust::command::Expansion {
+    fn expansion() -> neurust_core::command::Expansion {
+        neurust_core::command::Expansion {
             text: "expanded".to_string(),
             command: "review".to_string(),
             agent: None,
@@ -855,7 +861,7 @@ mod preflight_tests {
             ..Default::default()
         };
         let mut admitted = original.clone();
-        admitted.permission_mode = Some(neurust::permission::Mode::DenyAll);
+        admitted.permission_mode = Some(neurust_core::permission::Mode::DenyAll);
         admitted.policy_generation = Some(4);
         assert_eq!(prompt_identity(&original).unwrap(), prompt_identity(&admitted).unwrap());
 

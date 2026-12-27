@@ -1,6 +1,6 @@
 //! Ordered config layers and the live, in-memory key/value view.
 //!
-//! `neurust::config::Config::load` remains the authority for discovering files
+//! `neurust_core::config::Config::load` remains the authority for discovering files
 //! and their precedence. This module turns its ordered source list into an
 //! explicit walk, retaining each layer and the merged operational document.
 
@@ -43,7 +43,7 @@ pub struct ConfigSnapshotAsset {
 const MAX_CONFIG_ASSET_COUNT: usize = 128;
 const MAX_CONFIG_ASSET_BYTES: usize = 64 * 1024;
 const MAX_CONFIG_ASSETS_BYTES: usize = 512 * 1024;
-const MAX_CONFIG_SOURCE_BYTES: usize = neurust::config::MAX_CONFIG_DOCUMENT_BYTES as usize;
+const MAX_CONFIG_SOURCE_BYTES: usize = neurust_core::config::MAX_CONFIG_DOCUMENT_BYTES as usize;
 
 pub fn read_text_bounded(path: &Path, max_bytes: usize) -> std::io::Result<String> {
     use std::io::Read;
@@ -118,8 +118,8 @@ pub fn mcp_server_enabled_updates(
         return Err("MCP server name must contain 1–64 ASCII letters, digits, '-' or '_'".into());
     }
     Ok(vec![
-        (format!("mcp.{server}.enabled"), Value::Bool(enabled)),
-        (format!("mcp.{server}.disabled"), Value::Bool(!enabled)),
+        (format!("extensions.zij.mcp.{server}.enabled"), Value::Bool(enabled)),
+        (format!("extensions.zij.mcp.{server}.disabled"), Value::Bool(!enabled)),
     ])
 }
 
@@ -275,11 +275,11 @@ pub fn validate_mcp_cwd(workspace: &Path, cwd: &str) -> Result<String, String> {
 /// violates a remote server's endpoint-only policy. Clearing a remote grant is
 /// valid: the server remains discoverable while its tools have no call egress.
 pub fn mcp_tool_egress_update(
-    server_config: &neurust::config::McpServerConfig,
-    current_egress: &std::collections::HashMap<String, Vec<neurust::tool::NetworkDestination>>,
+    server_config: &neurust_mcp::McpServerConfig,
+    current_egress: &std::collections::HashMap<String, Vec<neurust_core::tool::NetworkDestination>>,
     server: &str,
     tool: &str,
-    destinations: Option<&[neurust::tool::NetworkDestination]>,
+    destinations: Option<&[neurust_core::tool::NetworkDestination]>,
 ) -> Result<(String, Value), String> {
     mcp_server_enabled_updates(server, false)?;
     if tool.is_empty() || tool.len() > 256 || tool.chars().any(char::is_control) {
@@ -334,7 +334,7 @@ pub fn mcp_tool_egress_update(
     } else {
         egress.insert(tool.to_owned(), serde_json::json!([]));
     }
-    Ok((format!("mcp.{server}.tool_egress"), Value::Object(egress)))
+    Ok((format!("extensions.zij.mcp.{server}.tool_egress"), Value::Object(egress)))
 }
 
 /// Parses a `host:port` or `[IPv6]:port` MCP destination.
@@ -342,7 +342,9 @@ pub fn mcp_tool_egress_update(
 /// # Errors
 ///
 /// Returns an error when the authority is malformed or uses port zero.
-pub fn parse_mcp_destination(value: &str) -> Result<neurust::tool::NetworkDestination, String> {
+pub fn parse_mcp_destination(
+    value: &str,
+) -> Result<neurust_core::tool::NetworkDestination, String> {
     let (host, port) = if let Some(bracketed) = value.strip_prefix('[') {
         let (host, suffix) = bracketed
             .split_once(']')
@@ -360,7 +362,7 @@ pub fn parse_mcp_destination(value: &str) -> Result<neurust::tool::NetworkDestin
         }
         (host.to_owned(), port)
     };
-    let destination = neurust::tool::NetworkDestination {
+    let destination = neurust_core::tool::NetworkDestination {
         host,
         port: port.parse().map_err(|_| "MCP destination port is invalid".to_string())?,
     };
@@ -411,7 +413,7 @@ pub struct ConfigWalk {
     /// Flattened leaf keys for editors and lookup without losing the tree shape.
     pub values: BTreeMap<String, TomlValue>,
     /// Typed projection of `tree` for code that consumes structured settings.
-    pub structured: neurust::config::Config,
+    pub structured: neurust_core::config::Config,
     /// Effective administrator and user security ceilings.
     pub effective_security_policy: crate::security_policy::SystemSecurityPolicy,
     /// Credential storage selected by the client for this workspace snapshot.
@@ -508,11 +510,11 @@ impl ConfigWalk {
     /// reading any config file on the client process.
     pub fn from_snapshot(
         snapshot: ConfigSnapshot,
-        identity: &neurust::Identity,
+        identity: &neurust_core::Identity,
         cwd: &Path,
     ) -> Result<Self, String> {
         let global_dir = identity.paths().config_dir.clone();
-        let project_root = neurust::config::project_dirs(cwd)
+        let project_root = neurust_core::config::project_dirs(cwd)
             .into_iter()
             .next()
             .unwrap_or_else(|| cwd.to_path_buf());
@@ -554,7 +556,7 @@ impl ConfigWalk {
     pub fn merge_daemon_system_layer(
         &mut self,
         snapshot: &ConfigSnapshot,
-        identity: &neurust::Identity,
+        identity: &neurust_core::Identity,
     ) -> Result<(), String> {
         let system_layers = snapshot
             .layers
@@ -589,7 +591,7 @@ impl ConfigWalk {
         layers.extend(self.layers.iter().filter(|layer| layer.area != ConfigArea::System).cloned());
         let mut merged = TomlMap::new();
         for layer in &layers {
-            neurust::config::merge_into(&mut merged, layer.values.clone());
+            neurust_core::config::merge_into(&mut merged, layer.values.clone());
         }
         let tree = TomlValue::Table(merged);
         let dirs = self.structured.dirs.clone();
@@ -608,8 +610,8 @@ impl ConfigWalk {
     }
 
     pub fn from_config(
-        config: &neurust::config::Config,
-        identity: &neurust::Identity,
+        config: &neurust_core::config::Config,
+        identity: &neurust_core::Identity,
         cwd: &Path,
     ) -> Result<Self, String> {
         Self::from_config_with_system_dir(config, identity, cwd, &crate::paths::system_config_dir())
@@ -618,8 +620,8 @@ impl ConfigWalk {
     /// Builds the daemon's normal config view and adds explicitly enabled
     /// extension resources to its bounded, materialized search roots.
     pub fn from_config_with_extensions(
-        config: &neurust::config::Config,
-        identity: &neurust::Identity,
+        config: &neurust_core::config::Config,
+        identity: &neurust_core::Identity,
         cwd: &Path,
     ) -> Result<Self, String> {
         Self::from_config_with_extensions_and_system_dir(
@@ -631,8 +633,8 @@ impl ConfigWalk {
     }
 
     fn from_config_with_extensions_and_system_dir(
-        config: &neurust::config::Config,
-        identity: &neurust::Identity,
+        config: &neurust_core::config::Config,
+        identity: &neurust_core::Identity,
         cwd: &Path,
         system_dir: &Path,
     ) -> Result<Self, String> {
@@ -650,7 +652,7 @@ impl ConfigWalk {
     /// Administrator policy is deliberately excluded and must be loaded by
     /// the daemon from its trusted system config root.
     pub fn client_snapshot(
-        identity: &neurust::Identity,
+        identity: &neurust_core::Identity,
         cwd: &Path,
     ) -> Result<ConfigSnapshot, String> {
         let walk = Self::load_client(identity, cwd)?;
@@ -666,8 +668,8 @@ impl ConfigWalk {
     }
 
     /// Loads user and project config with source text for client-owned edits.
-    pub fn load_client(identity: &neurust::Identity, cwd: &Path) -> Result<Self, String> {
-        let config = neurust::config::Config::load_with_global(identity, cwd)?;
+    pub fn load_client(identity: &neurust_core::Identity, cwd: &Path) -> Result<Self, String> {
+        let config = neurust_core::config::Config::load_with_global(identity, cwd)?;
         let walk = Self::from_config(&config, identity, cwd)?;
         if walk.layers.iter().any(|layer| layer.area == ConfigArea::System) {
             return Err("client config snapshot unexpectedly contains a system layer".into());
@@ -679,7 +681,7 @@ impl ConfigWalk {
     /// daemon's independently loaded administrator policy.
     pub fn from_client_snapshot(
         snapshot: ConfigSnapshot,
-        identity: &neurust::Identity,
+        identity: &neurust_core::Identity,
         cwd: &Path,
     ) -> Result<Self, String> {
         Self::from_client_snapshot_with_system_dir(
@@ -692,7 +694,7 @@ impl ConfigWalk {
 
     fn from_client_snapshot_with_system_dir(
         snapshot: ConfigSnapshot,
-        identity: &neurust::Identity,
+        identity: &neurust_core::Identity,
         cwd: &Path,
         system_dir: &Path,
     ) -> Result<Self, String> {
@@ -714,7 +716,7 @@ impl ConfigWalk {
             let values = layer.values.as_object().ok_or_else(|| {
                 format!("config layer {} must be an object", layer.path.display())
             })?;
-            neurust::config::merge_into(
+            neurust_core::config::merge_into(
                 &mut merged,
                 toml_config_value(&Value::Object(values.clone()))?,
             );
@@ -736,7 +738,7 @@ impl ConfigWalk {
             let values = layer.values.as_object().ok_or_else(|| {
                 format!("config layer {} must be an object", layer.path.display())
             })?;
-            neurust::config::merge_into(
+            neurust_core::config::merge_into(
                 &mut merged,
                 toml_config_value(&Value::Object(values.clone()))?,
             );
@@ -764,13 +766,13 @@ impl ConfigWalk {
     }
 
     fn from_config_with_system_dir(
-        config: &neurust::config::Config,
-        identity: &neurust::Identity,
+        config: &neurust_core::config::Config,
+        identity: &neurust_core::Identity,
         cwd: &Path,
         system_dir: &Path,
     ) -> Result<Self, String> {
         let global_dir = identity.paths().config_dir.clone();
-        let project_root = neurust::config::project_dirs(cwd)
+        let project_root = neurust_core::config::project_dirs(cwd)
             .into_iter()
             .next()
             .unwrap_or_else(|| cwd.to_path_buf());
@@ -804,7 +806,7 @@ impl ConfigWalk {
                     path.display()
                 ));
             }
-            neurust::config::merge_into(&mut tree, values.clone());
+            neurust_core::config::merge_into(&mut tree, values.clone());
             layers.push(ConfigLayer { area, path: path.clone(), values, contents: text });
         }
         let tree = TomlValue::Table(tree);
@@ -1249,7 +1251,7 @@ impl ConfigWalk {
         }
         let mut merged = TomlMap::new();
         for layer in &layers {
-            neurust::config::merge_into(&mut merged, layer.values.clone());
+            neurust_core::config::merge_into(&mut merged, layer.values.clone());
         }
         let tree = TomlValue::Table(merged);
         let mut structured =
@@ -1273,7 +1275,7 @@ impl ConfigWalk {
 
 fn validate_client_snapshot_paths(
     layers: &[ConfigSnapshotLayer],
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     cwd: &Path,
 ) -> Result<(), String> {
     let mut global_paths = Vec::new();
@@ -1281,7 +1283,7 @@ fn validate_client_snapshot_paths(
         global_paths.push(identity.paths().config_dir.join(name));
     }
     let mut project_paths = Vec::new();
-    for directory in neurust::config::project_dirs(cwd) {
+    for directory in neurust_core::config::project_dirs(cwd) {
         let mut config_dirs = vec![directory.clone().join(identity.project_dir())];
         config_dirs.extend(identity.config_dirs().iter().map(|name| directory.join(name)));
         for config_dir in config_dirs {
@@ -1319,7 +1321,7 @@ fn validate_client_snapshot_paths(
 }
 
 fn collect_client_config_assets(
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     tree: &Value,
 ) -> Result<Vec<ConfigSnapshotAsset>, String> {
     let root = &identity.paths().config_dir;
@@ -1330,7 +1332,7 @@ fn collect_client_config_assets(
     for entry in tree.get("instructions").and_then(Value::as_array).into_iter().flatten() {
         let Some(entry) = entry.as_str() else { continue };
         if entry.contains('*') || entry.contains('?') || entry.contains('[') {
-            let matches = neurust::util::glob_files(root, entry, MAX_CONFIG_ASSET_COUNT + 1);
+            let matches = config_glob_files(root, entry, MAX_CONFIG_ASSET_COUNT + 1);
             paths.extend(matches.into_iter().filter(|path| {
                 path.starts_with(root)
                     && path.extension().is_some_and(|extension| extension == "md")
@@ -1382,7 +1384,7 @@ fn collect_client_config_assets(
 }
 
 fn collect_enabled_extension_assets(
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     workspace: &Path,
 ) -> Result<Vec<ConfigSnapshotAsset>, String> {
     let user_store = identity.paths().data_dir.join("extensions");
@@ -1576,10 +1578,15 @@ fn bundle_asset(
 }
 
 fn namespace_skill_name(contents: &str, bundle_id: &str) -> Result<String, String> {
-    let parsed = neurust::config::markdown::parse_skill(contents);
     let name = format!("{bundle_id}__");
-    match parsed.data {
-        neurust::config::markdown::FrontmatterData::Toml(mut metadata) => {
+    let (delimiter, frontmatter, body) = match split_skill_frontmatter(contents)? {
+        Some(parts) => parts,
+        None => return Ok(contents.to_owned()),
+    };
+    match delimiter {
+        "+++" => {
+            let mut metadata: toml::Value = toml::from_str(frontmatter)
+                .map_err(|error| format!("invalid extension skill TOML metadata: {error}"))?;
             let Some(table) = metadata.as_table_mut() else {
                 return Err("extension skill frontmatter must be a TOML table".into());
             };
@@ -1595,13 +1602,11 @@ fn namespace_skill_name(contents: &str, bundle_id: &str) -> Result<String, Strin
             let metadata = toml::to_string(&metadata).map_err(|error| {
                 format!("cannot encode namespaced extension skill metadata: {error}")
             })?;
-            Ok(format!("+++\n{metadata}+++\n{}", parsed.body))
+            Ok(format!("+++\n{metadata}+++\n{body}"))
         }
-        neurust::config::markdown::FrontmatterData::Yaml(metadata) => {
-            let mut metadata: serde_json::Value =
-                neurust::config::markdown::FrontmatterData::Yaml(metadata)
-                    .deserialize()
-                    .map_err(|error| format!("invalid extension skill metadata: {error}"))?;
+        "---" => {
+            let mut metadata: serde_json::Value = serde_saphyr::from_str(frontmatter)
+                .map_err(|error| format!("invalid extension skill metadata: {error}"))?;
             let Some(table) = metadata.as_object_mut() else {
                 return Err("extension skill frontmatter must be a YAML mapping".into());
             };
@@ -1617,12 +1622,35 @@ fn namespace_skill_name(contents: &str, bundle_id: &str) -> Result<String, Strin
             let metadata = serde_saphyr::to_string(&metadata).map_err(|error| {
                 format!("cannot encode namespaced extension skill metadata: {error}")
             })?;
-            Ok(format!("---\n{metadata}---\n{}", parsed.body))
+            Ok(format!("---\n{metadata}---\n{body}"))
         }
-        neurust::config::markdown::FrontmatterData::Invalid(error) => {
-            Err(format!("cannot namespace extension skill with invalid frontmatter: {error}"))
-        }
+        _ => unreachable!("split_skill_frontmatter only returns supported delimiters"),
     }
+}
+
+fn split_skill_frontmatter(contents: &str) -> Result<Option<(&'static str, &str, &str)>, String> {
+    let Some((first_line, rest)) = contents.split_once('\n') else {
+        return if matches!(contents.trim_end(), "+++" | "---") {
+            Err("extension skill frontmatter is not closed".into())
+        } else {
+            Ok(None)
+        };
+    };
+    let delimiter = match first_line.trim_end_matches('\r') {
+        "+++" => "+++",
+        "---" => "---",
+        _ => return Ok(None),
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == delimiter {
+            let frontmatter = rest[..offset].trim_end_matches(['\r', '\n']);
+            let body = &rest[offset + line.len()..];
+            return Ok(Some((delimiter, frontmatter, body)));
+        }
+        offset += line.len();
+    }
+    Err("extension skill frontmatter is not closed".into())
 }
 
 fn collect_markdown_files(
@@ -1675,6 +1703,54 @@ fn collect_markdown_files(
     Ok(())
 }
 
+fn config_glob_files(root: &Path, pattern: &str, limit: usize) -> Vec<PathBuf> {
+    let Ok(matcher) = globset::Glob::new(pattern).map(|glob| glob.compile_matcher()) else {
+        return Vec::new();
+    };
+    let mut pending = vec![root.to_path_buf()];
+    let mut matches = Vec::new();
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = fs::read_dir(directory) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file()
+                && let Ok(relative) = path.strip_prefix(root)
+                && matcher.is_match(relative)
+            {
+                matches.push(path);
+                if matches.len() >= limit {
+                    return matches;
+                }
+            }
+        }
+    }
+    matches
+}
+
+fn config_wildcard_match(path: &str, pattern: &str) -> bool {
+    globset::Glob::new(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(path))
+}
+
+/// Read Zij-owned MCP server configuration from `[extensions.zij.mcp]`.
+/// Neurust's neutral configuration intentionally has no MCP-specific fields.
+pub fn mcp_servers(
+    config: &neurust_core::Config,
+) -> Result<std::collections::HashMap<String, neurust_mcp::McpServerConfig>, String> {
+    let Some(value) = config.extension("zij").and_then(|zij| zij.get("mcp")) else {
+        return Ok(std::collections::HashMap::new());
+    };
+    value
+        .clone()
+        .try_into()
+        .map_err(|error| format!("invalid [extensions.zij.mcp] configuration: {error}"))
+}
+
 fn validate_config_asset_path(path: &Path) -> Result<(), String> {
     if path.is_absolute()
         || path.extension().is_none_or(|extension| extension != "md" && extension != "toml")
@@ -1686,7 +1762,7 @@ fn validate_config_asset_path(path: &Path) -> Result<(), String> {
 }
 
 fn materialize_client_config_assets(
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     workspace: &Path,
     assets: &[ConfigSnapshotAsset],
 ) -> Result<PathBuf, String> {
@@ -1848,7 +1924,7 @@ fn validate_client_snapshot_assets(
                 configured.to_string_lossy().replace('\\', "/")
             };
             if configured.contains('*') || configured.contains('?') {
-                neurust::util::wildcard_match(&path, &configured)
+                config_wildcard_match(&path, &configured)
             } else {
                 configured == path
             }
@@ -1864,13 +1940,13 @@ fn validate_client_snapshot_assets(
 }
 
 fn runtime_config_dirs(
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     cwd: &Path,
     user_asset_dir: &Path,
 ) -> Vec<PathBuf> {
     let system_dir = crate::paths::system_config_dir();
     let mut candidates = vec![system_dir.clone(), user_asset_dir.to_path_buf()];
-    for directory in neurust::config::project_dirs(cwd) {
+    for directory in neurust_core::config::project_dirs(cwd) {
         let mut project_candidates = vec![directory.join(identity.project_dir())];
         project_candidates.extend(identity.config_dirs().iter().map(|name| directory.join(name)));
         if let Some(path) = project_candidates.into_iter().find(|path| path.is_dir()) {
@@ -1973,7 +2049,7 @@ fn validate_system_config_source(path: &Path, system_dir: &Path) -> Result<(), S
 }
 
 fn load_system_config_layer(
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     directory: &Path,
 ) -> Result<Option<ConfigLayer>, String> {
     for name in identity.config_files() {
@@ -2270,17 +2346,17 @@ fn neurust_config_projection(config: &TomlValue) -> TomlValue {
 fn decode_config_projection(
     projected: TomlValue,
     context: &str,
-) -> Result<neurust::config::Config, String> {
+) -> Result<neurust_core::config::Config, String> {
     projected
         .try_into()
         .map_err(|_| format!("{context} values do not match the expected Neurust schema"))
 }
 fn parse_toml_config(source: &str) -> Result<TomlValue, String> {
-    neurust::config::parse_document(source)
+    neurust_core::config::parse_document(source)
 }
 
 fn patch_toml(source: &str, key: &str, value: &Value) -> Result<String, String> {
-    let mut document = neurust::config::parse_document(source)?;
+    let mut document = neurust_core::config::parse_document(source)?;
     let parts = key.split('.').collect::<Vec<_>>();
     if parts.iter().any(|part| part.is_empty()) {
         return Err("config key contains an empty path component".into());
@@ -2313,7 +2389,7 @@ fn set_toml_path(
 }
 
 fn patch_toml_remove(source: &str, key: &str) -> Result<String, String> {
-    let mut document = neurust::config::parse_document(source)?;
+    let mut document = neurust_core::config::parse_document(source)?;
     let parts = key.split('.').collect::<Vec<_>>();
     if parts.iter().any(|part| part.is_empty()) {
         return Err("config key contains an empty path component".into());
@@ -2433,15 +2509,15 @@ mod tests {
         assert_eq!(
             mcp_server_enabled_updates("review_server-1", true).unwrap(),
             vec![
-                ("mcp.review_server-1.enabled".into(), Value::Bool(true)),
-                ("mcp.review_server-1.disabled".into(), Value::Bool(false)),
+                ("extensions.zij.mcp.review_server-1.enabled".into(), Value::Bool(true)),
+                ("extensions.zij.mcp.review_server-1.disabled".into(), Value::Bool(false)),
             ]
         );
         assert_eq!(
             mcp_server_enabled_updates("review_server-1", false).unwrap(),
             vec![
-                ("mcp.review_server-1.enabled".into(), Value::Bool(false)),
-                ("mcp.review_server-1.disabled".into(), Value::Bool(true)),
+                ("extensions.zij.mcp.review_server-1.enabled".into(), Value::Bool(false)),
+                ("extensions.zij.mcp.review_server-1.disabled".into(), Value::Bool(true)),
             ]
         );
         assert!(mcp_server_enabled_updates("nested.server", true).is_err());
@@ -2452,8 +2528,7 @@ mod tests {
     fn stdio_mcp_setup_is_validated_and_default_off() {
         let command = vec!["/usr/bin/node".to_owned(), "server.js".to_owned()];
         let value = mcp_stdio_server_config(&command, Some("tools/docs")).unwrap();
-        let config: neurust::config::McpServerConfig =
-            serde_json::from_value(value.clone()).unwrap();
+        let config: neurust_mcp::McpServerConfig = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(config.command.as_deref(), Some(command.as_slice()));
         assert_eq!(config.cwd.as_deref(), Some("tools/docs"));
         assert_eq!(config.enabled, Some(false));
@@ -2465,8 +2540,7 @@ mod tests {
     #[test]
     fn remote_mcp_setup_validates_endpoint_and_stays_disabled() {
         let value = mcp_http_server_config("https://mcp.example.test/v1").unwrap();
-        let config: neurust::config::McpServerConfig =
-            serde_json::from_value(value.clone()).unwrap();
+        let config: neurust_mcp::McpServerConfig = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(config.server_url.as_deref(), Some("https://mcp.example.test/v1"));
         assert_eq!(config.enabled, Some(false));
         assert!(!config.is_enabled());
@@ -2526,35 +2600,32 @@ mod tests {
 
     #[test]
     fn mcp_egress_updates_preserve_other_tools_and_bound_remote_grants() {
-        let mut config = neurust::config::Config::default();
-        config.mcp.insert(
-            "local".into(),
-            neurust::config::McpServerConfig {
-                tool_egress: std::collections::HashMap::from([(
-                    "existing".into(),
-                    vec![neurust::tool::NetworkDestination {
-                        host: "keep.example".into(),
-                        port: 443,
-                    }],
-                )]),
-                ..Default::default()
-            },
-        );
+        let local = neurust_mcp::McpServerConfig {
+            tool_egress: std::collections::HashMap::from([(
+                "existing".into(),
+                vec![neurust_core::tool::NetworkDestination {
+                    host: "keep.example".into(),
+                    port: 443,
+                }],
+            )]),
+            ..Default::default()
+        };
+        let servers = std::collections::HashMap::from([("local".to_string(), local)]);
         let destination = parse_mcp_destination("api.example:8443").unwrap();
         let (key, value) = mcp_tool_egress_update(
-            config.mcp.get("local").unwrap(),
-            &config.mcp["local"].tool_egress,
+            servers.get("local").unwrap(),
+            &servers["local"].tool_egress,
             "local",
             "fetch",
             Some(&[destination]),
         )
         .unwrap();
-        assert_eq!(key, "mcp.local.tool_egress");
+        assert_eq!(key, "extensions.zij.mcp.local.tool_egress");
         assert_eq!(value["existing"][0]["host"], "keep.example");
         assert_eq!(value["fetch"][0]["port"], 8443);
         let (_, cleared) = mcp_tool_egress_update(
-            config.mcp.get("local").unwrap(),
-            &config.mcp["local"].tool_egress,
+            servers.get("local").unwrap(),
+            &servers["local"].tool_egress,
             "local",
             "existing",
             None,
@@ -2562,32 +2633,24 @@ mod tests {
         .unwrap();
         assert_eq!(cleared["existing"], serde_json::json!([]));
 
-        config.mcp.insert(
-            "remote".into(),
-            neurust::config::McpServerConfig {
-                server_url: Some("https://mcp.example:443/rpc".into()),
-                ..Default::default()
-            },
-        );
+        let remote = neurust_mcp::McpServerConfig {
+            server_url: Some("https://mcp.example:443/rpc".into()),
+            ..Default::default()
+        };
         let wrong = parse_mcp_destination("other.example:443").unwrap();
         assert!(
             mcp_tool_egress_update(
-                config.mcp.get("remote").unwrap(),
-                &config.mcp["remote"].tool_egress,
+                &remote,
+                &remote.tool_egress,
                 "remote",
                 "search",
                 Some(&[wrong])
             )
             .is_err()
         );
-        let (_, cleared) = mcp_tool_egress_update(
-            config.mcp.get("remote").unwrap(),
-            &config.mcp["remote"].tool_egress,
-            "remote",
-            "search",
-            None,
-        )
-        .expect("remote tool egress can be cleared while discovery stays enabled");
+        let (_, cleared) =
+            mcp_tool_egress_update(&remote, &remote.tool_egress, "remote", "search", None)
+                .expect("remote tool egress can be cleared while discovery stays enabled");
         assert_eq!(cleared["search"], serde_json::json!([]));
     }
 
@@ -2621,7 +2684,7 @@ mod tests {
     #[test]
     fn repository_configuration_loads_through_the_strict_schema() {
         let temporary = tempfile::tempdir().unwrap();
-        let identity = neurust::identity::Identity::under(
+        let identity = neurust_core::identity::Identity::under(
             "zij",
             env!("CARGO_PKG_VERSION"),
             temporary.path(),
@@ -2632,7 +2695,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("Zij Agent crate is inside the workspace");
 
-        let config = neurust::config::Config::load_with_global(&identity, repository)
+        let config = neurust_core::config::Config::load_with_global(&identity, repository)
             .expect("repository config must follow the checked-in TOML schema");
 
         assert_eq!(config.default_agent.as_deref(), Some("build"));
@@ -2666,7 +2729,7 @@ mod tests {
             }],
             tree: toml_config_value(&config).unwrap(),
             values: BTreeMap::new(),
-            structured: neurust::config::Config::default(),
+            structured: neurust_core::config::Config::default(),
             effective_security_policy: crate::security_policy::SystemSecurityPolicy::default(),
             credential_backend: crate::credential_store::Backend::Config,
             global_dir: PathBuf::new(),
@@ -2733,7 +2796,7 @@ mod tests {
             layers,
             tree: global,
             values: BTreeMap::new(),
-            structured: neurust::config::Config::default(),
+            structured: neurust_core::config::Config::default(),
             credential_backend: crate::credential_store::Backend::Config,
             global_dir: PathBuf::new(),
             project_dir: PathBuf::new(),
@@ -2800,10 +2863,10 @@ mod tests {
         .unwrap();
         std::fs::write(project_config.join("zij.toml"), "small_model = 'provider/project'")
             .unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir: config_dir.clone(),
                 data_dir: root.path().join("data"),
@@ -2815,7 +2878,7 @@ mod tests {
         let snapshot = ConfigWalk::client_snapshot(&identity, &workspace).unwrap();
         let encoded = serde_json::to_string(&snapshot).unwrap();
         let loaded_config =
-            neurust::config::Config::load_with_global(&identity, &workspace).unwrap();
+            neurust_core::config::Config::load_with_global(&identity, &workspace).unwrap();
         let loaded_walk = ConfigWalk::from_config_with_system_dir(
             &loaded_config,
             &identity,
@@ -2849,10 +2912,10 @@ mod tests {
         let config_path = config_dir.join("zij.toml");
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir,
                 data_dir: root.path().join("data"),
@@ -2888,10 +2951,10 @@ mod tests {
         let global_config = config_dir.join("zij.toml");
         let text = "model = 'provider/user'";
         std::fs::write(&global_config, text).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir,
                 data_dir: root.path().join("data"),
@@ -2958,10 +3021,10 @@ mod tests {
         std::fs::write(config_dir.join("guidance/guide.md"), "Follow the local guide.").unwrap();
         std::fs::write(&absolute_instruction, "Follow the absolute guide.").unwrap();
         std::fs::write(config_dir.join("unreferenced.md"), "Do not include this.").unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir: config_dir.clone(),
                 data_dir: root.path().join("data"),
@@ -2995,7 +3058,14 @@ mod tests {
             std::fs::read_to_string(user_assets.join("guidance/guide.md")).unwrap(),
             "Follow the local guide."
         );
-        let instructions = neurust::instructions::from_config(&walk.structured);
+        let instructions =
+            neurust_core::workspace::WorkspaceContextProvider::discover_configured_instructions(
+                &neurust_workspace::FilesystemWorkspaceContext,
+                &walk.structured,
+                &walk.structured.dirs,
+                Some(&workspace),
+                None,
+            );
         assert_eq!(instructions.len(), 2);
         assert!(
             instructions.iter().any(|instruction| instruction.content == "Follow the local guide.")
@@ -3014,10 +3084,10 @@ mod tests {
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir,
                 data_dir: data_dir.clone(),
@@ -3084,10 +3154,10 @@ mod tests {
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir,
                 data_dir: data_dir.clone(),
@@ -3135,13 +3205,24 @@ mod tests {
 
         for (source, expected_name, expected_body) in cases {
             let namespaced = namespace_skill_name(source, "review-kit").unwrap();
-            let parsed = neurust::config::markdown::parse_skill(&namespaced);
-            let metadata: neurust::skill::SkillMeta = parsed.data.deserialize().unwrap();
-            assert_eq!(metadata.name.as_deref(), Some(expected_name));
-            assert_eq!(parsed.body.trim(), expected_body);
+            let (delimiter, frontmatter, body) =
+                split_skill_frontmatter(&namespaced).unwrap().unwrap();
+            let name = if delimiter == "+++" {
+                toml::from_str::<toml::Value>(frontmatter).unwrap()["name"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                serde_saphyr::from_str::<serde_json::Value>(frontmatter).unwrap()["name"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(name, expected_name);
+            assert_eq!(body.trim(), expected_body);
             assert_eq!(namespace_skill_name(&namespaced, "review-kit").unwrap(), namespaced);
             if namespaced.starts_with("---") {
-                let values: serde_json::Value = parsed.data.deserialize().unwrap();
+                let values: serde_json::Value = serde_saphyr::from_str(frontmatter).unwrap();
                 assert_eq!(values["license"], "MIT");
             }
         }
@@ -3156,10 +3237,10 @@ mod tests {
         let system_dir = root.path().join("system");
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir,
                 data_dir: data_dir.clone(),
@@ -3198,7 +3279,7 @@ mod tests {
         let store = data_dir.join("extensions");
         crate::extensions::install_local(&source, &store).unwrap();
         crate::extensions::enable_installed(&store, "review-kit").unwrap();
-        let config: neurust::config::Config = toml::from_str("").unwrap();
+        let config: neurust_core::config::Config = toml::from_str("").unwrap();
 
         let walk = ConfigWalk::from_config_with_extensions_and_system_dir(
             &config,
@@ -3223,16 +3304,24 @@ mod tests {
             "Review from the enabled bundle."
         );
         assert!(asset_dir.join("skills/review-kit__reviewer/SKILL.md").is_file());
-        let skills = neurust::session::discover_skills_with_roots(
+        let skills = neurust_core::workspace::WorkspaceContextProvider::discover_skills(
+            &neurust_workspace::FilesystemWorkspaceContext,
             &workspace,
             &workspace,
             &identity,
             std::slice::from_ref(asset_dir),
+            None,
         );
         assert!(skills.iter().any(|skill| skill.name == "review-kit__reviewer"));
-        let commands = neurust::command::load(asset_dir, &identity);
+        let commands = neurust_workspace::discover_commands(
+            &workspace,
+            &workspace,
+            &identity,
+            std::slice::from_ref(asset_dir),
+            None,
+        );
         assert!(commands.iter().any(|command| command.name == "review-kit/inspect"));
-        let agents = neurust::agent::load(&walk.structured);
+        let agents = neurust_core::agent::load(&walk.structured);
         assert!(agents.iter().any(|agent| agent.id == "review-kit__reviewer"));
         let hook: crate::extensions::HookBinding = toml::from_str(
             &std::fs::read_to_string(asset_dir.join("hooks/review-kit__0.toml")).unwrap(),
@@ -3264,10 +3353,10 @@ mod tests {
         let workspace = root.path().join("workspace");
         let system_dir = root.path().join("system");
         std::fs::create_dir_all(&workspace).unwrap();
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir: root.path().join("config"),
                 data_dir: data_dir.clone(),
@@ -3299,7 +3388,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let config: neurust::config::Config = toml::from_str("").unwrap();
+        let config: neurust_core::config::Config = toml::from_str("").unwrap();
 
         let walk = ConfigWalk::from_config_with_extensions_and_system_dir(
             &config,
@@ -3329,10 +3418,10 @@ mod tests {
         let workspace = repository.join("sessions/workspace");
         let system = root.path().join("system-config");
         let user = root.path().join("user-config");
-        let identity = neurust::identity::Identity::new(
+        let identity = neurust_core::identity::Identity::new(
             "zij",
             env!("CARGO_PKG_VERSION"),
-            neurust::identity::Paths {
+            neurust_core::identity::Paths {
                 home: root.path().to_path_buf(),
                 config_dir: user.clone(),
                 data_dir: root.path().join("data"),
@@ -3351,22 +3440,39 @@ mod tests {
         std::fs::write(workspace_assets.join("inside.md"), "inside the session").unwrap();
 
         let dirs = runtime_config_dirs(&identity, &workspace, &user);
-        let mut config = neurust::config::Config {
+        let mut config = neurust_core::config::Config {
             instructions: vec![
                 repository_assets.join("outside.md").to_string_lossy().into_owned(),
                 "inside.md".into(),
             ],
             dirs,
-            ..neurust::config::Config::default()
+            ..neurust_core::config::Config::default()
         };
 
-        let instructions = neurust::instructions::from_config(&config);
+        let instructions =
+            neurust_core::workspace::WorkspaceContextProvider::discover_configured_instructions(
+                &neurust_workspace::FilesystemWorkspaceContext,
+                &config,
+                &config.dirs,
+                None,
+                None,
+            );
 
         assert_eq!(instructions.len(), 1);
         assert_eq!(instructions[0].content, "inside the session");
         assert!(instructions[0].path.starts_with(workspace_assets.canonicalize().unwrap()));
         config.dirs.push(repository_assets);
-        assert_eq!(neurust::instructions::from_config(&config).len(), 2);
+        assert_eq!(
+            neurust_core::workspace::WorkspaceContextProvider::discover_configured_instructions(
+                &neurust_workspace::FilesystemWorkspaceContext,
+                &config,
+                &config.dirs,
+                None,
+                None,
+            )
+            .len(),
+            2
+        );
     }
 
     #[test]
@@ -3438,7 +3544,7 @@ mod tests {
             }],
             tree: walk_config,
             values: BTreeMap::new(),
-            structured: neurust::config::Config::default(),
+            structured: neurust_core::config::Config::default(),
             effective_security_policy: crate::security_policy::SystemSecurityPolicy::default(),
             credential_backend: crate::credential_store::Backend::Config,
             global_dir: root.path().to_path_buf(),
@@ -3543,7 +3649,7 @@ mod tests {
             }],
             tree: values,
             values: BTreeMap::new(),
-            structured: neurust::config::Config::default(),
+            structured: neurust_core::config::Config::default(),
             effective_security_policy: crate::security_policy::SystemSecurityPolicy::default(),
             credential_backend: crate::credential_store::Backend::Config,
             global_dir: root.path().join("user"),

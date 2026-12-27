@@ -10,7 +10,7 @@ mod support {
     include!("support/mod.rs");
 }
 
-use neurust::shell::{Job, Outcome};
+use neurust_shell::{Job, Outcome};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::Value;
@@ -32,11 +32,8 @@ fn local_chunk(
     job: &Job,
     cursor: u64,
 ) -> Result<zij_client::protocol::ShellChunk, String> {
-    harness
-        .tokio
-        .handle()
-        .block_on(harness.engine.manager.shell.output(&job.id, cursor, 256 * 1024))
-        .map(|chunk| zij_client::protocol::ShellChunk {
+    harness.tokio.handle().block_on(harness.engine.shell.output(&job.id, cursor, 256 * 1024)).map(
+        |chunk| zij_client::protocol::ShellChunk {
             text: chunk.text,
             cursor: chunk.cursor,
             remaining: chunk.remaining,
@@ -46,7 +43,8 @@ fn local_chunk(
                 Outcome::Killed => zij_client::protocol::ShellOutcome::Killed,
                 Outcome::Interrupted => zij_client::protocol::ShellOutcome::Interrupted,
             },
-        })
+        },
+    )
 }
 
 fn open_local_view(app: &mut App, job: &Job, harness: &support::Harness, read: bool) {
@@ -67,7 +65,7 @@ fn refresh_local_view(app: &mut App, harness: &support::Harness) {
     let Some(job) = harness
         .tokio
         .handle()
-        .block_on(harness.engine.manager.shell.list(Some(&session)))
+        .block_on(harness.engine.shell.list(Some(&session)))
         .into_iter()
         .find(|job| job.id == id)
     else {
@@ -79,8 +77,8 @@ fn refresh_local_view(app: &mut App, harness: &support::Harness) {
     }
 }
 
-fn event(kind: &str, data: Value) -> neurust::bus::Event {
-    neurust::bus::Event {
+fn event(kind: &str, data: Value) -> neurust_core::bus::Event {
+    neurust_core::bus::Event {
         id: "evt_1".into(),
         created: 0,
         kind: kind.to_string(),
@@ -261,7 +259,7 @@ fn an_empty_command_list_says_there_is_nothing() {
 fn viewing(harness: &support::Harness, command: &str) -> (App, String) {
     let handle = harness.tokio.handle();
     let job = handle
-        .block_on(harness.engine.manager.shell.start(neurust::shell::Start {
+        .block_on(harness.engine.shell.start(neurust_shell::Start {
             session_id: "ses_test".into(),
             command: command.into(),
             workdir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
@@ -277,7 +275,7 @@ fn viewing(harness: &support::Harness, command: &str) -> (App, String) {
 
     let mut app = harness.app();
     app.session_id = Some("ses_test".to_string());
-    app.jobs = handle.block_on(harness.engine.manager.shell.list(Some("ses_test")));
+    app.jobs = handle.block_on(harness.engine.shell.list(Some("ses_test")));
     app.jobs_index = 0;
     open_local_view(&mut app, &job, harness, true);
 

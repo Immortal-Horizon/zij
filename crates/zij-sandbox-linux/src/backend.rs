@@ -1,6 +1,6 @@
 //! Linux Bubblewrap and cgroup v2 sandbox primitives.
 
-use neurust::tool::worker::{McpServerSpec, WorkspaceAccess};
+use neurust_core::tool::worker::{McpServerSpec, WorkspaceAccess};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::{Path, PathBuf};

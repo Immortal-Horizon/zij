@@ -5,7 +5,7 @@
 //! config without learning about a particular frontend.
 
 use crate::theme::Theme;
-use neurust::config::Config;
+use neurust_core::config::Config;
 use serde::Deserialize;
 use std::fmt::Write;
 use toml::Value as TomlValue;
@@ -96,7 +96,7 @@ impl DiffView {
 
     fn render_fixed(self, before: &str, after: &str, width: u16) -> String {
         match self {
-            DiffView::Unified => neurust::util::diff::unified_diff(before, after, 3),
+            DiffView::Unified => zij_tools::util::diff::unified_diff(before, after, 3),
             _ => render_split(before, after, width),
         }
     }
@@ -107,10 +107,10 @@ impl DiffView {
 /// A free function rather than a method because it needs no `self` once the
 /// choice is made, and `clip` is shared with nothing else.
 fn render_split(before: &str, after: &str, width: u16) -> String {
-    use neurust::util::diff::DiffOp;
+    use zij_tools::util::diff::DiffOp;
 
     let half = (width.saturating_sub(3) / 2).max(8) as usize;
-    let diff = neurust::util::diff::diff_lines(before, after);
+    let diff = zij_tools::util::diff::diff_lines(before, after);
     let mut out = String::new();
     for line in diff.lines {
         // The old side shows deletions, the new side insertions; an equal line

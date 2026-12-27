@@ -1,6 +1,6 @@
 //! `glob`: find files by pattern.
 
-use super::{Tool, ToolContext, ToolOutput, object_schema, resolve_path};
+use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema, resolve_path};
 use crate::util::{GlobOptions, glob_paths};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 pub struct GlobTool;
 
-impl Tool for GlobTool {
+impl ZijToolDefinition for GlobTool {
     fn name(&self) -> &'static str {
         "glob"
     }
@@ -180,11 +180,11 @@ mod tests {
     fn ctx(cwd: &std::path::Path) -> ToolContext {
         ToolContext {
             workspace_fs: None,
+            output_store: None,
             identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             session_id: "ses_1".to_string(),
             message_id: "msg_1".to_string(),
             call_id: "call_1".to_string(),

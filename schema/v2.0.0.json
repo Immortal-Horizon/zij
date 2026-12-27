@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://picogent.dev/schema/v2.0.0.json",
+  "$id": "https://immortal-horizon.github.io/zij/schema/v2.0.0.json",
   "title": "Zij Agent configuration 2.0.0",
   "description": "Schema for Zij Agent user and workspace TOML configuration after TOML values are represented as JSON data. All fields are optional and use runtime defaults when omitted. Administrator-owned security policy uses the separate system schema.",
   "type": "object",
@@ -583,7 +583,7 @@
       "type": "object",
       "properties": {
         "$schema": {
-          "const": "https://picogent.dev/schema/v2.0.0.json"
+          "const": "https://immortal-horizon.github.io/zij/schema/v2.0.0.json"
         }
       }
     }

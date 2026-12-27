@@ -1,7 +1,8 @@
 //! Model-facing access to the durable coding-task list for the current session.
 
+use crate::tool::ZijToolDefinition;
 use futures_util::future::BoxFuture;
-use neurust_core::tool::{Tool, ToolContext, ToolOutput};
+use neurust_core::tool::{ToolContext, ToolOutput};
 use neurust_store::Store;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -124,7 +125,7 @@ fn task_id(input: &Value) -> Result<u64, String> {
         .ok_or_else(|| "todo operation requires a positive numeric `id`".to_owned())
 }
 
-impl Tool for TodoTool {
+impl ZijToolDefinition for TodoTool {
     fn name(&self) -> &'static str {
         "todo"
     }

@@ -2485,9 +2485,9 @@ dependencies = [
 
 [[package]]
 name = "gimli"
-version = "0.34.1"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "gl_generator"
@@ -4405,24 +4405,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "neurust"
-version = "1.0.0"
-dependencies = [
- "neurust-core",
- "neurust-providers",
-]
-
-[[package]]
 name = "neurust-core"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "futures-util",
- "globset",
- "ignore",
+ "neurust-protocol",
  "rand 0.9.5",
- "reqwest",
  "serde",
- "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
@@ -4432,26 +4421,83 @@ dependencies = [
 ]
 
 [[package]]
-name = "neurust-providers"
-version = "1.0.0"
+name = "neurust-mcp"
+version = "2.0.0"
 dependencies = [
  "futures-util",
  "neurust-core",
  "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "neurust-protocol"
+version = "2.0.0"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "neurust-providers"
+version = "2.0.0"
+dependencies = [
+ "futures-util",
+ "neurust-protocol",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
+name = "neurust-shell"
+version = "2.0.0"
+dependencies = [
+ "futures-util",
+ "neurust-core",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "neurust-store"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "neurust-core",
+ "neurust-shell",
  "rand 0.9.5",
  "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "neurust-worker"
+version = "2.0.0"
+dependencies = [
+ "neurust-core",
+ "tokio",
+]
+
+[[package]]
+name = "neurust-workspace"
+version = "2.0.0"
+dependencies = [
+ "globset",
+ "ignore",
+ "neurust-core",
+ "serde",
+ "serde-saphyr",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
 ]
 
@@ -10374,8 +10420,13 @@ dependencies = [
  "futures-util",
  "ignore",
  "libc",
- "neurust",
+ "neurust-core",
+ "neurust-mcp",
+ "neurust-providers",
+ "neurust-shell",
  "neurust-store",
+ "neurust-worker",
+ "neurust-workspace",
  "png 0.17.16",
  "ratatui",
  "reqwest",
@@ -10418,7 +10469,8 @@ dependencies = [
 name = "zij-app-client"
 version = "2.0.0"
 dependencies = [
- "neurust",
+ "neurust-core",
+ "neurust-shell",
  "regex",
  "serde",
  "serde_json",
@@ -10468,8 +10520,11 @@ version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "globset",
  "keyring",
- "neurust",
+ "neurust-core",
+ "neurust-mcp",
+ "neurust-workspace",
  "ring",
  "serde",
  "serde-saphyr",
@@ -10497,10 +10552,13 @@ dependencies = [
  "jsonwebtoken",
  "keyring",
  "libc",
- "neurust",
  "neurust-core",
+ "neurust-mcp",
  "neurust-providers",
+ "neurust-shell",
  "neurust-store",
+ "neurust-worker",
+ "neurust-workspace",
  "regex",
  "reqwest",
  "ring",
@@ -10542,7 +10600,7 @@ name = "zij-sandbox"
 version = "2.0.0"
 dependencies = [
  "futures-util",
- "neurust",
+ "neurust-core",
  "serde_json",
  "tempfile",
  "zij-tools",
@@ -10555,7 +10613,8 @@ dependencies = [
  "capsicum",
  "futures-util",
  "libc",
- "neurust",
+ "neurust-core",
+ "neurust-worker",
  "rustix",
  "serde_json",
  "tempfile",
@@ -10571,7 +10630,7 @@ version = "2.0.0"
 dependencies = [
  "futures-util",
  "libc",
- "neurust",
+ "neurust-core",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -10585,7 +10644,7 @@ dependencies = [
 name = "zij-sandbox-windows"
 version = "2.0.0"
 dependencies = [
- "neurust",
+ "neurust-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -10616,6 +10675,7 @@ dependencies = [
 name = "zij-tools"
 version = "2.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "globset",
@@ -10627,7 +10687,10 @@ dependencies = [
  "libc",
  "neurust-core",
  "neurust-providers",
+ "neurust-shell",
  "neurust-store",
+ "neurust-worker",
+ "neurust-workspace",
  "regex",
  "reqwest",
  "rustix",
@@ -10672,8 +10735,11 @@ dependencies = [
  "flate2",
  "ignore",
  "lopdf",
- "neurust",
+ "neurust-core",
+ "neurust-providers",
+ "neurust-shell",
  "neurust-store",
+ "neurust-workspace",
  "png 0.17.16",
  "quick-xml",
  "ratatui",
@@ -10694,6 +10760,7 @@ dependencies = [
  "zij-config",
  "zij-stt",
  "zij-stt-sherpa",
+ "zij-tools",
  "zij-tts",
  "zij-tts-sherpa",
  "zij-vad",

@@ -256,12 +256,16 @@ fn palette_commands_survive_an_empty_app() {
     assert!(app.should_quit, "/quit should still work with no session open");
 }
 
-fn event(kind: &str, data: serde_json::Value) -> neurust::bus::Event {
+fn event(kind: &str, data: serde_json::Value) -> neurust_core::bus::Event {
     event_with_session("ses_test", kind, data)
 }
 
-fn event_with_session(session: &str, kind: &str, data: serde_json::Value) -> neurust::bus::Event {
-    neurust::bus::Event {
+fn event_with_session(
+    session: &str,
+    kind: &str,
+    data: serde_json::Value,
+) -> neurust_core::bus::Event {
+    neurust_core::bus::Event {
         id: "evt_1".into(),
         created: 0,
         kind: kind.to_string(),

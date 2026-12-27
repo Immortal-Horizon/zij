@@ -26,7 +26,7 @@
 //! them so that a release and a schema bump happen together — would quietly break
 //! every existing database.
 
-use neurust::config::{Config, REMOVED_KEYS, STABLE_KEYS, STABLE_NESTED_KEYS};
+use neurust_core::config::{Config, REMOVED_KEYS, STABLE_KEYS, STABLE_NESTED_KEYS};
 use neurust_store::VERSION as DATA_VERSION;
 use std::path::{Path, PathBuf};
 
@@ -95,6 +95,10 @@ const FROZEN_NESTED_2_0_0: &[(&str, &[&str])] = &[
     ),
     ("retry", &["max_attempts", "base_backoff_ms", "max_backoff_ms"]),
 ];
+
+/// Host-owned keys retired from Neurust's root config by the SDK split.
+/// Zij's current shell settings live under `extensions.zij.shell`.
+const ZIJ_RETIRED_ROOT_KEYS: &[&str] = &["shell", "mcp"];
 
 /// The workspace root, found by walking up for the `Cargo.toml` that declares
 /// `[workspace]`.
@@ -335,7 +339,7 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
         serde_json::from_str(&schema_text).expect("the checked-in config schema is valid JSON");
 
     assert_eq!(schema["$schema"], "https://json-schema.org/draft/2020-12/schema");
-    assert_eq!(schema["$id"], "https://picogent.dev/schema/v2.3.0.json");
+    assert_eq!(schema["$id"], "https://immortal-horizon.github.io/zij/schema/v2.3.0.json");
     assert_eq!(schema["type"], "object");
     assert_eq!(schema["unevaluatedProperties"], false);
 
@@ -350,6 +354,8 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
     assert_eq!(schema_keys, stable_keys, "schema root keys differ from the frozen config keys");
     assert_eq!(common_properties["extensions"]["type"], "object");
     assert_eq!(common_properties["extensions"]["additionalProperties"]["type"], "object");
+    assert!(common_properties.get("mcp").is_none(), "MCP is host-owned config");
+    assert!(common_properties.get("shell").is_none(), "shell config is host-owned config");
     let zij_reference = common_properties["extensions"]["properties"]["zij"]["$ref"]
         .as_str()
         .expect("Zij Agent extension schema reference");
@@ -357,6 +363,11 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
         .strip_prefix("#/$defs/")
         .and_then(|name| schema["$defs"].get(name))
         .expect("Zij Agent extension schema definition");
+    assert_eq!(
+        zij_schema["properties"]["mcp"]["additionalProperties"]["$ref"],
+        "#/$defs/mcp_server"
+    );
+    assert_eq!(zij_schema["properties"]["shell"]["$ref"], "#/$defs/shell");
     let tui_reference =
         zij_schema["properties"]["tui"]["$ref"].as_str().expect("Zij Agent TUI schema reference");
     let tui_schema = tui_reference
@@ -387,7 +398,7 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
         schema["allOf"][1]["properties"]["$schema"].as_object().expect("common schema marker");
     assert_eq!(
         schema_marker.get("const").and_then(|value| value.as_str()),
-        Some("https://picogent.dev/schema/v2.3.0.json")
+        Some("https://immortal-horizon.github.io/zij/schema/v2.3.0.json")
     );
 
     for (section, expected_keys) in STABLE_NESTED_KEYS {
@@ -420,11 +431,14 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
     let system_schema: serde_json::Value =
         serde_json::from_str(&read(&root.join("schema/v2.3.0-system.json")))
             .expect("the system config schema is valid JSON");
-    assert_eq!(system_schema["$id"], "https://picogent.dev/schema/v2.3.0-system.json");
+    assert_eq!(
+        system_schema["$id"],
+        "https://immortal-horizon.github.io/zij/schema/v2.3.0-system.json"
+    );
     assert_eq!(system_schema["unevaluatedProperties"], false);
     assert_eq!(
         system_schema["allOf"][0]["$ref"],
-        "https://picogent.dev/schema/v2.3.0.json#/$defs/config_properties"
+        "https://immortal-horizon.github.io/zij/schema/v2.3.0.json#/$defs/config_properties"
     );
     assert_eq!(system_schema["allOf"][1]["properties"]["$schema"]["const"], system_schema["$id"]);
     let security_reference = system_schema["allOf"][1]["properties"]["security"]["$ref"]
@@ -459,38 +473,43 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
     }
 
     for (name, value) in [
-        ("shell", serde_json::to_value(neurust::config::ShellConfig::default()).unwrap()),
+        ("shell", serde_json::to_value(neurust_shell::ShellConfig::default()).unwrap()),
         (
             "formatter_entry",
-            serde_json::to_value(neurust::config::FormatterEntry::default()).unwrap(),
+            serde_json::to_value(neurust_core::config::FormatterEntry::default()).unwrap(),
         ),
         (
             "search_provider",
-            serde_json::to_value(neurust::config::SearchProviderConfig::default()).unwrap(),
+            serde_json::to_value(neurust_core::config::SearchProviderConfig::default()).unwrap(),
         ),
         (
             "websearch",
-            serde_json::to_value(neurust::config::WebSearchConfig {
-                provider: Some(neurust::config::WebSearchSelection::Provider("search".to_owned())),
+            serde_json::to_value(neurust_core::config::WebSearchConfig {
+                provider: Some(neurust_core::config::WebSearchSelection::Provider(
+                    "search".to_owned(),
+                )),
                 ..Default::default()
             })
             .unwrap(),
         ),
-        ("sandbox", serde_json::to_value(neurust::config::SandboxConfig::default()).unwrap()),
-        ("provider", serde_json::to_value(neurust::config::ProviderConfig::default()).unwrap()),
+        ("sandbox", serde_json::to_value(neurust_core::config::SandboxConfig::default()).unwrap()),
+        (
+            "provider",
+            serde_json::to_value(neurust_core::config::ProviderConfig::default()).unwrap(),
+        ),
         (
             "model_override",
-            serde_json::to_value(neurust::config::ModelOverride::default()).unwrap(),
+            serde_json::to_value(neurust_core::config::ModelOverride::default()).unwrap(),
         ),
         (
             "limit_override",
-            serde_json::to_value(neurust::config::LimitOverride::default()).unwrap(),
+            serde_json::to_value(neurust_core::config::LimitOverride::default()).unwrap(),
         ),
-        ("agent", serde_json::to_value(neurust::config::AgentConfig::default()).unwrap()),
-        ("limits", serde_json::to_value(neurust::config::LimitsConfig::default()).unwrap()),
-        ("retry", serde_json::to_value(neurust::config::RetryConfig::default()).unwrap()),
-        ("tools", serde_json::to_value(neurust::config::ToolsConfig::default()).unwrap()),
-        ("mcp_server", serde_json::to_value(neurust::config::McpServerConfig::default()).unwrap()),
+        ("agent", serde_json::to_value(neurust_core::config::AgentConfig::default()).unwrap()),
+        ("limits", serde_json::to_value(neurust_core::config::LimitsConfig::default()).unwrap()),
+        ("retry", serde_json::to_value(neurust_core::config::RetryConfig::default()).unwrap()),
+        ("tools", serde_json::to_value(neurust_core::config::ToolsConfig::default()).unwrap()),
+        ("mcp_server", serde_json::to_value(neurust_mcp::McpServerConfig::default()).unwrap()),
         ("permission_rule", serde_json::json!({"action":"read", "resource":"*", "effect":"allow"})),
         ("network_destination", serde_json::json!({"host":"example.test", "port":443})),
     ] {
@@ -543,14 +562,16 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
 fn every_configuration_key_from_2_0_0_is_supported_or_retired() {
     for key in FROZEN_2_0_0 {
         assert!(
-            STABLE_KEYS.contains(key) || REMOVED_KEYS.contains(key),
+            STABLE_KEYS.contains(key)
+                || REMOVED_KEYS.contains(key)
+                || ZIJ_RETIRED_ROOT_KEYS.contains(key),
             "`{key}` introduced in 2.0.0 is neither supported nor marked removed. \
              Breaking this promise needs a CHANGELOG entry saying so; edit \
              FROZEN_2_0_0 here only once that entry exists."
         );
     }
     for (section, keys) in FROZEN_NESTED_2_0_0 {
-        if REMOVED_KEYS.contains(section) {
+        if REMOVED_KEYS.contains(section) || ZIJ_RETIRED_ROOT_KEYS.contains(section) {
             continue;
         }
         let live = STABLE_NESTED_KEYS
@@ -578,7 +599,7 @@ fn every_configuration_key_from_2_0_0_is_supported_or_retired() {
 #[test]
 fn every_listed_configuration_key_is_a_real_field() {
     let mut config = Config::default();
-    config.websearch.provider = Some(neurust::config::WebSearchSelection::Off);
+    config.websearch.provider = Some(neurust_core::config::WebSearchSelection::Off);
     let serialised = serde_json::to_value(config).expect("Config serialises");
     let object = serialised.as_object().expect("Config is an object");
 

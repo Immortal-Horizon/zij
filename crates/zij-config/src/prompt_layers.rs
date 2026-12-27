@@ -1,11 +1,11 @@
 //! Zij Agent-owned prompt overlay configuration.
 //!
-//! Neurust owns the bounded, host-neutral [`neurust::prompt::PromptLayers`]
+//! Neurust owns the bounded, host-neutral [`neurust_core::prompt::PromptLayers`]
 //! value. Zij Agent stores that value under its host namespace so user and
 //! workspace TOML can customize prompt text without changing permissions,
 //! tools, or the administrator security ceiling.
 
-use neurust::prompt::PromptLayers;
+use neurust_core::prompt::PromptLayers;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use toml::Value as TomlValue;
@@ -21,7 +21,7 @@ const TOOLS_KEY: &str = "tool_overlays";
 /// without interpreting product-specific settings. Invalid values fail closed
 /// during runtime construction or reload rather than silently changing the
 /// model's instructions.
-pub fn from_config(config: &neurust::config::Config) -> Result<PromptLayers, String> {
+pub fn from_config(config: &neurust_core::config::Config) -> Result<PromptLayers, String> {
     let Some(host) = config.extensions.get(HOST_KEY) else {
         return Ok(PromptLayers::default());
     };
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn reads_and_views_host_prompt_overlays() {
-        let mut config = neurust::config::Config::default();
+        let mut config = neurust_core::config::Config::default();
         config.extensions.insert(
             HOST_KEY.into(),
             toml::toml! {
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_prompt_values_and_tool_ids() {
-        let mut config = neurust::config::Config::default();
+        let mut config = neurust_core::config::Config::default();
         config.extensions.insert(
             HOST_KEY.into(),
             toml::toml! { prompts = { tool_overlays = { "bad id" = "x" } } }.into(),

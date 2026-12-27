@@ -13,24 +13,25 @@
 ))]
 use crate::worker_sandbox::{ToolExecutionRoute, execution_route};
 use futures_util::future::BoxFuture;
-use neurust::bus::Bus;
-use neurust::bus::Event as BusEvent;
-use neurust::catalog::Catalog;
-use neurust::command::Command;
-use neurust::config::Config;
-use neurust::error::Error;
-use neurust::mcp::McpRegistry;
-use neurust::permission::{Mode, Permissions};
-use neurust::registry::{ReloadReport, ToolEdit};
-use neurust::session::{
-    Recovery, SessionManager, discover_commands_with_roots, discover_skills_with_roots,
+use neurust_core::bus::Bus;
+use neurust_core::bus::Event as BusEvent;
+use neurust_core::catalog::Catalog;
+use neurust_core::command::Command;
+use neurust_core::config::Config;
+use neurust_core::error::Error;
+use neurust_core::permission::{Mode, Permissions};
+use neurust_core::registry::{ReloadReport, ToolEdit};
+use neurust_core::session::{Recovery, SessionManager};
+use neurust_core::skill::Skill;
+use neurust_core::tool::{
+    ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, ToolRegistration,
+    ToolRegistry,
 };
-use neurust::skill::Skill;
-use neurust::tool::{
-    Tool, ToolContext, ToolExecutionCapabilities, ToolExecutor, ToolOutput, ToolRegistry,
-};
+use neurust_core::workspace::WorkspaceContextProvider;
+use neurust_mcp::mcp::McpRegistry;
 use neurust_providers::provider::registry::Registry;
 use neurust_store::Store;
+use neurust_workspace::FilesystemWorkspaceContext;
 use serde_json::Value;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 use zij_config::config_model::ConfigWalk;
 use zij_tools::search::consent::ConsentGate;
+
+fn wire_shell_completion_notifications(
+    shell: &neurust_shell::Shell,
+    manager: &Arc<SessionManager>,
+) {
+    let manager = manager.clone();
+    shell.set_notifier(move |session_id, notice| {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            if let Err(error) = manager
+                .queue(&session_id, neurust_core::session::PromptInput::queued(notice))
+                .await
+            {
+                tracing::warn!(%error, %session_id, "could not deliver background shell completion notice");
+            }
+        });
+    });
+}
 
 /// Stable workspace identity across Windows' normal and verbatim path forms.
 ///
@@ -66,6 +85,22 @@ fn project_path_key(path: &Path) -> Result<String, String> {
     #[cfg(not(windows))]
     let value = value.into_owned();
     Ok(value)
+}
+
+fn discover_workspace_skills(
+    cwd: &Path,
+    identity: &neurust_core::Identity,
+    asset_roots: &[PathBuf],
+) -> Vec<Skill> {
+    FilesystemWorkspaceContext.discover_skills(cwd, cwd, identity, asset_roots, None)
+}
+
+fn discover_workspace_commands(
+    cwd: &Path,
+    identity: &neurust_core::Identity,
+    asset_roots: &[PathBuf],
+) -> Vec<Command> {
+    neurust_workspace::discover_commands(cwd, cwd, identity, asset_roots, None)
 }
 
 /// Which front end is driving, and what it can answer.
@@ -112,7 +147,7 @@ pub struct Runtime {
     /// The engine does not know its own name; this says it. Carried rather
     /// than read from a global so that two hosts in one process have two
     /// identities.
-    pub identity: Arc<neurust::Identity>,
+    pub identity: Arc<neurust_core::Identity>,
     /// The configuration, resolved once.
     pub config: Config,
     /// Ordered config layers and the mutable operational key/value tree.
@@ -131,6 +166,8 @@ pub struct Runtime {
     pub store: Arc<Store>,
     /// The event bus every session publishes through.
     pub bus: Bus,
+    /// Workspace-owned persistent shell jobs and their process lifecycle.
+    pub shell: neurust_shell::Shell,
     /// The project this workspace belongs to.
     pub project: String,
     /// The tool registry every session reads.
@@ -152,7 +189,7 @@ pub struct Runtime {
     /// from model discovery. Dispatch independently enforces the same ceiling.
     system_allowed_tools: Arc<std::sync::RwLock<Option<Vec<String>>>>,
     /// The session manager every front end drives.
-    pub manager: SessionManager,
+    pub manager: Arc<SessionManager>,
     /// The permissions the manager answers through.
     pub permissions: Arc<Permissions>,
     /// The live MCP connections.
@@ -268,8 +305,8 @@ impl Runtime {
         store: Arc<Store>,
         bus: Bus,
         front_end: FrontEnd,
-        identity: Arc<neurust::Identity>,
-        tool_access: Option<neurust::permission::ToolAccessPolicy>,
+        identity: Arc<neurust_core::Identity>,
+        tool_access: Option<neurust_core::permission::ToolAccessPolicy>,
     ) -> Result<Self, String> {
         let config =
             Config::load_with_system_dir(&identity, &cwd, &zij_config::paths::system_config_dir())?;
@@ -285,8 +322,8 @@ impl Runtime {
         store: Arc<Store>,
         bus: Bus,
         front_end: FrontEnd,
-        identity: Arc<neurust::Identity>,
-        tool_access: Option<neurust::permission::ToolAccessPolicy>,
+        identity: Arc<neurust_core::Identity>,
+        tool_access: Option<neurust_core::permission::ToolAccessPolicy>,
         snapshot: zij_config::config_model::ConfigSnapshot,
         credential_broker: Option<Arc<crate::credential_broker::BrokerClient>>,
     ) -> Result<Self, String> {
@@ -316,7 +353,7 @@ impl Runtime {
         store: Arc<Store>,
         bus: Bus,
         front_end: FrontEnd,
-        tool_access: Option<neurust::permission::ToolAccessPolicy>,
+        tool_access: Option<neurust_core::permission::ToolAccessPolicy>,
     ) -> Result<Self, String> {
         Self::with_shared_store_and_bus_with_identity(
             cwd,
@@ -338,9 +375,9 @@ impl Runtime {
         config: Config,
         store: Arc<Store>,
         front_end: FrontEnd,
-        identity: Arc<neurust::Identity>,
+        identity: Arc<neurust_core::Identity>,
         bus: Option<Bus>,
-        tool_access: Option<neurust::permission::ToolAccessPolicy>,
+        tool_access: Option<neurust_core::permission::ToolAccessPolicy>,
         connect_mcp: bool,
     ) -> Result<Self, String> {
         let config_walk = ConfigWalk::from_config_with_extensions(&config, &identity, &cwd)?;
@@ -370,34 +407,42 @@ impl Runtime {
         config_walk: ConfigWalk,
         store: Arc<Store>,
         front_end: FrontEnd,
-        identity: Arc<neurust::Identity>,
+        identity: Arc<neurust_core::Identity>,
         bus: Option<Bus>,
-        tool_access: Option<neurust::permission::ToolAccessPolicy>,
+        tool_access: Option<neurust_core::permission::ToolAccessPolicy>,
         connect_mcp: bool,
         credential_broker: Option<Arc<crate::credential_broker::BrokerClient>>,
         credential_broker_required: bool,
         system_daemon: bool,
     ) -> Result<Self, String> {
         crate::agent_profiles::install_defaults(&mut config, &identity);
+        let mut mcp_servers = zij_config::config_model::mcp_servers(&config)?;
         let broker_state = Arc::new(std::sync::RwLock::new(credential_broker.clone()));
         let discovery_roots = config.dirs.clone();
-        for server in config.mcp.values_mut() {
+        for server in mcp_servers.values_mut() {
             if let Some(maximum) = config_walk.effective_security_policy.max_memory_bytes {
                 let configured =
-                    server.memory_bytes.unwrap_or(neurust::config::DEFAULT_MCP_MEMORY_BYTES);
+                    server.memory_bytes.unwrap_or(neurust_mcp::DEFAULT_MCP_MEMORY_BYTES);
                 server.memory_bytes = Some(configured.min(maximum));
             }
             if let Some(maximum) = config_walk.effective_security_policy.max_process_count {
                 let configured =
-                    server.process_count.unwrap_or(neurust::config::DEFAULT_MCP_PROCESS_COUNT);
+                    server.process_count.unwrap_or(neurust_mcp::DEFAULT_MCP_PROCESS_COUNT);
                 server.process_count = Some(configured.min(maximum));
             }
         }
         // The engine's handle over the store: four ports, one database.
         let storage = neurust_store::ports::storage(&store);
+        let output_store = Arc::new(crate::tool_output_store::SessionOutputStore::new(
+            identity.paths().data_dir.join("tool-output"),
+        )?);
         // One log behind the bus, so a durable fact is recorded before it is
         // broadcast.
         let bus = bus.unwrap_or_else(|| Bus::with_log(4096, storage.log().clone()));
+        let shell =
+            neurust_shell::Shell::new(bus.clone(), identity.paths().data_dir.join("shell-jobs"))
+                .with_job_store(store.clone());
+        shell.recover().await.map_err(|error| error.to_string())?;
         let project_path = project_path_key(&cwd)?;
         let project = store.ensure_project(&project_path).map_err(|err| err.to_string())?;
 
@@ -407,12 +452,18 @@ impl Runtime {
         // `tools` and `formatter` are the user's settings rather than the
         // defaults. The terminal interface used to build the default set and
         // ignore all five.
-        let tools =
-            Arc::new(zij_tools::from_config_with_consent(&config, Some(consent), &identity));
-        tools.register(ToolEdit::Add(Arc::new(zij_tools::tool::todo::TodoTool::new(Arc::clone(
-            &store,
-        )))));
-        tools.register(ToolEdit::Add(Arc::new(zij_tools::tool::context_bundle::ContextBundleTool)));
+        let tools = Arc::new(zij_tools::toolbox::from_config_with_consent_and_shell(
+            &config,
+            Some(consent),
+            &identity,
+            shell.clone(),
+        ));
+        tools.register(ToolEdit::Add(zij_tools::tool::registration(Arc::new(
+            zij_tools::tool::todo::TodoTool::new(Arc::clone(&store)),
+        ))));
+        tools.register(ToolEdit::Add(zij_tools::tool::registration(Arc::new(
+            zij_tools::tool::context_bundle::ContextBundleTool,
+        ))));
         let command_tools = zij_tools::command_tools::load(&config)?;
         let command_tool_names: Vec<&'static str> = command_tools
             .iter()
@@ -433,7 +484,9 @@ impl Runtime {
             zij_config::extensions::load_hook_bindings(&config.dirs, &identity.paths().data_dir)?;
         validate_hook_bindings(&lifecycle_hooks, &command_tool_names)?;
         #[cfg(any(target_os = "linux", windows))]
-        tools.register(ToolEdit::Add(Arc::new(zij_tools::tool::browser::BrowserTool)));
+        tools.register(ToolEdit::Add(zij_tools::tool::registration(Arc::new(
+            zij_tools::tool::browser::BrowserTool,
+        ))));
         let system_allowed_tools = Arc::new(std::sync::RwLock::new(
             config_walk.effective_security_policy.allowed_tools.clone(),
         ));
@@ -448,7 +501,8 @@ impl Runtime {
         );
 
         #[cfg(target_os = "linux")]
-        let sandbox_executor = Arc::new(crate::worker_executor::LinuxSandboxExecutor::new());
+        let sandbox_executor =
+            Arc::new(crate::worker_executor::LinuxSandboxExecutor::new().with_shell(shell.clone()));
         #[cfg(target_os = "freebsd")]
         let sandbox_executor = Arc::new(crate::freebsd_worker::CapsicumExecutor);
         #[cfg(target_os = "openbsd")]
@@ -466,7 +520,7 @@ impl Runtime {
                 let oauth_backend = config_walk.credential_backend;
                 let system_daemon = credential_broker_required;
                 McpRegistry::connect_all_with_transport_factory(
-                    &config.mcp,
+                    &mcp_servers,
                     &identity,
                     move |server_name, config, timeout| {
                         mcp_transport_factory(
@@ -489,13 +543,13 @@ impl Runtime {
             }
             #[cfg(not(target_os = "linux"))]
             McpRegistry::connect_all_with_transport_factory(
-                &config.mcp,
+                &mcp_servers,
                 &identity,
                 unavailable_mcp_transport_factory,
             )
             .await
         } else {
-            if connect_mcp && system_daemon && config.mcp.values().any(|s| s.is_enabled()) {
+            if connect_mcp && system_daemon && mcp_servers.values().any(|s| s.is_enabled()) {
                 tracing::warn!(
                     target: "zij::daemon",
                     "enabled MCP servers are unavailable in system-daemon mode until persistent user-owned MCP workers are supported"
@@ -504,17 +558,20 @@ impl Runtime {
             McpRegistry::new()
         };
         let mcp = Arc::new(Mutex::new(Arc::new(mcp_registry)));
-        let skills = Arc::new(std::sync::Mutex::new(discover_skills_with_roots(
+        let workspace_context = Arc::new(FilesystemWorkspaceContext);
+        let skills = Arc::new(std::sync::Mutex::new(workspace_context.discover_skills(
             &cwd,
             &cwd,
             &identity,
             &discovery_roots,
+            None,
         )));
-        let commands = Arc::new(std::sync::Mutex::new(discover_commands_with_roots(
+        let commands = Arc::new(std::sync::Mutex::new(neurust_workspace::discover_commands(
             &cwd,
             &cwd,
             &identity,
             &discovery_roots,
+            None,
         )));
         {
             let registry = mcp.lock().await.clone();
@@ -529,7 +586,7 @@ impl Runtime {
                 &cwd.to_string_lossy(),
                 front_end.mode(),
                 bus.clone(),
-                storage.state().clone(),
+                storage.permissions().clone(),
                 tool_access,
             )
             .with_rule_effect_policy(Arc::new(crate::shell_policy::ShellCommandPolicy)),
@@ -563,6 +620,8 @@ impl Runtime {
             cwd.clone(),
             Arc::clone(&identity),
         )
+        .with_tool_output_store(output_store)
+        .with_workspace_context_provider(workspace_context)
         .with_host_prompt_instructions(zij_config::prompt_policy::ZIJ_PROMPT_INSTRUCTIONS)
         .with_prompt_layers(zij_config::prompt_layers::from_config(&config)?);
         #[cfg(any(unix, windows))]
@@ -589,15 +648,15 @@ impl Runtime {
         #[cfg(target_os = "freebsd")]
         let manager = manager
             .with_tool_executor(Arc::clone(&workspace_executor))
-            .with_repo_state_provider(Arc::new(neurust::vcs::UnavailableRepoStateProvider));
+            .with_repo_state_provider(Arc::new(neurust_core::vcs::UnavailableRepoStateProvider));
         #[cfg(target_os = "openbsd")]
         let manager = manager
             .with_tool_executor(Arc::clone(&workspace_executor))
-            .with_repo_state_provider(Arc::new(neurust::vcs::UnavailableRepoStateProvider));
+            .with_repo_state_provider(Arc::new(neurust_core::vcs::UnavailableRepoStateProvider));
         #[cfg(windows)]
         let manager = manager
             .with_tool_executor(Arc::clone(&workspace_executor))
-            .with_repo_state_provider(Arc::new(neurust::vcs::UnavailableRepoStateProvider));
+            .with_repo_state_provider(Arc::new(neurust_core::vcs::UnavailableRepoStateProvider));
         #[cfg(all(
             not(target_os = "linux"),
             not(target_os = "freebsd"),
@@ -613,7 +672,9 @@ impl Runtime {
             } else {
                 Arc::new(UnsupportedSandboxExecutor)
             })
-            .with_repo_state_provider(Arc::new(neurust::vcs::UnavailableRepoStateProvider));
+            .with_repo_state_provider(Arc::new(neurust_core::vcs::UnavailableRepoStateProvider));
+        let manager = Arc::new(manager);
+        wire_shell_completion_notifications(&shell, &manager);
         // The channel starts unanswerable and every front end has to say it can
         // take questions, because the failure for forgetting is a headless run
         // parked on a prompt nobody will ever read.
@@ -631,6 +692,7 @@ impl Runtime {
             system_daemon,
             store,
             bus,
+            shell,
             project,
             tools,
             command_tool_names: std::sync::Mutex::new(command_tool_names),
@@ -828,16 +890,16 @@ impl Runtime {
             session_id: String::new(),
             message_id: String::new(),
             call_id: String::new(),
-            agent: neurust::agent::Agent::fallback(),
+            agent: neurust_core::agent::Agent::fallback(),
             cwd: self.cwd.clone(),
             workspace_root: self.cwd.clone(),
             workspace_fs: None,
+            output_store: None,
             bus: self.bus.clone(),
             permissions: None,
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             identity: Arc::clone(&self.identity),
         };
         let action = tool.permission_action();
@@ -877,6 +939,15 @@ impl Runtime {
     /// Returns a message naming the problem if the store could not be read.
     pub async fn recover(&self) -> Result<Vec<Recovery>, String> {
         self.manager.recover_project(&self.project).await.map_err(|err| err.to_string())
+    }
+
+    /// Interrupts a session and stops its daemon-owned background shell jobs.
+    /// Neurust owns turn cancellation; Zij owns the persistent shell service,
+    /// so this boundary joins their lifecycles explicitly.
+    pub async fn interrupt_session(&self, session_id: &str) -> Result<(), String> {
+        self.manager.interrupt(session_id).await.map_err(|error| error.to_string())?;
+        let _ = self.shell.kill_session(session_id).await;
+        Ok(())
     }
 
     /// Execute one checkpoint operation in the verified worker sandbox.
@@ -975,7 +1046,7 @@ impl Runtime {
         let config_walk =
             ConfigWalk::from_config_with_extensions(&loaded, &self.identity, &self.cwd)?;
         let config = config_walk.structured.clone();
-        let skills = discover_skills_with_roots(&self.cwd, &self.cwd, &self.identity, &config.dirs);
+        let skills = discover_workspace_skills(&self.cwd, &self.identity, &config.dirs);
         self.apply_reload_with_walk(&config, skills, config_walk).await
     }
 
@@ -1001,7 +1072,7 @@ impl Runtime {
         let config = config_walk.structured.clone();
         self.apply_reload_with_walk(
             &config,
-            discover_skills_with_roots(&self.cwd, &self.cwd, &self.identity, &config.dirs),
+            discover_workspace_skills(&self.cwd, &self.identity, &config.dirs),
             config_walk,
         )
         .await
@@ -1026,16 +1097,17 @@ impl Runtime {
     ) -> Result<ReloadReport, String> {
         let mut config = config.clone();
         crate::agent_profiles::install_defaults(&mut config, &self.identity);
+        let mut mcp_servers = zij_config::config_model::mcp_servers(&config)?;
         let prompt_layers = zij_config::prompt_layers::from_config(&config)?;
-        for server in config.mcp.values_mut() {
+        for server in mcp_servers.values_mut() {
             if let Some(maximum) = config_walk.effective_security_policy.max_memory_bytes {
                 let configured =
-                    server.memory_bytes.unwrap_or(neurust::config::DEFAULT_MCP_MEMORY_BYTES);
+                    server.memory_bytes.unwrap_or(neurust_mcp::DEFAULT_MCP_MEMORY_BYTES);
                 server.memory_bytes = Some(configured.min(maximum));
             }
             if let Some(maximum) = config_walk.effective_security_policy.max_process_count {
                 let configured =
-                    server.process_count.unwrap_or(neurust::config::DEFAULT_MCP_PROCESS_COUNT);
+                    server.process_count.unwrap_or(neurust_mcp::DEFAULT_MCP_PROCESS_COUNT);
                 server.process_count = Some(configured.min(maximum));
             }
         }
@@ -1062,7 +1134,7 @@ impl Runtime {
             self.credential_broker_required,
         )
         .await?;
-        let before = neurust::registry::tool_names(&self.tools.scope());
+        let before = neurust_core::registry::tool_names(&self.tools.scope());
 
         #[cfg(target_os = "linux")]
         let reconnected = if !self.system_daemon {
@@ -1073,7 +1145,7 @@ impl Runtime {
             let oauth_backend = config_walk.credential_backend;
             let system_daemon = self.credential_broker_required;
             McpRegistry::connect_all_with_transport_factory(
-                &config.mcp,
+                &mcp_servers,
                 &self.identity,
                 move |server_name, config, timeout| {
                     mcp_transport_factory(
@@ -1099,7 +1171,7 @@ impl Runtime {
         #[cfg(not(target_os = "linux"))]
         let reconnected = if !self.system_daemon {
             McpRegistry::connect_all_with_transport_factory(
-                &config.mcp,
+                &mcp_servers,
                 &self.identity,
                 unavailable_mcp_transport_factory,
             )
@@ -1114,8 +1186,7 @@ impl Runtime {
             .collect::<Vec<_>>();
         if self.system_daemon {
             failed.extend(
-                config
-                    .mcp
+                mcp_servers
                     .iter()
                     .filter(|(_, server)| server.is_enabled())
                     .map(|(name, _)| {
@@ -1164,7 +1235,7 @@ impl Runtime {
             lifecycle_hooks;
         *self.skills.lock().unwrap_or_else(|err| err.into_inner()) = skills;
         *self.commands.lock().unwrap_or_else(|err| err.into_inner()) =
-            discover_commands_with_roots(&self.cwd, &self.cwd, &self.identity, &config.dirs);
+            discover_workspace_commands(&self.cwd, &self.identity, &config.dirs);
         let skills = self.skills.lock().unwrap_or_else(|err| err.into_inner()).clone();
         register_skill_tool(&self.tools, &skills);
 
@@ -1184,7 +1255,7 @@ impl Runtime {
             stale.shutdown().await;
         }
 
-        let after = neurust::registry::tool_names(&self.tools.scope());
+        let after = neurust_core::registry::tool_names(&self.tools.scope());
         report.removed = before.iter().filter(|name| !after.contains(name)).cloned().collect();
         report.tools = after;
         self.permissions
@@ -1214,7 +1285,8 @@ impl Runtime {
             .map_err(|_| "workspace config is unavailable".to_string())?
             .clone();
         let config = config_walk.structured.clone();
-        let Some(mut server_config) = config.mcp.get(server_name).cloned() else {
+        let mut mcp_servers = zij_config::config_model::mcp_servers(&config)?;
+        let Some(mut server_config) = mcp_servers.remove(server_name) else {
             return Err(format!("MCP server `{server_name}` is not configured"));
         };
         if !server_config.is_enabled() {
@@ -1222,12 +1294,12 @@ impl Runtime {
         }
         if let Some(maximum) = config_walk.effective_security_policy.max_memory_bytes {
             let configured =
-                server_config.memory_bytes.unwrap_or(neurust::config::DEFAULT_MCP_MEMORY_BYTES);
+                server_config.memory_bytes.unwrap_or(neurust_mcp::DEFAULT_MCP_MEMORY_BYTES);
             server_config.memory_bytes = Some(configured.min(maximum));
         }
         if let Some(maximum) = config_walk.effective_security_policy.max_process_count {
             let configured =
-                server_config.process_count.unwrap_or(neurust::config::DEFAULT_MCP_PROCESS_COUNT);
+                server_config.process_count.unwrap_or(neurust_mcp::DEFAULT_MCP_PROCESS_COUNT);
             server_config.process_count = Some(configured.min(maximum));
         }
         let server_configs =
@@ -1325,7 +1397,7 @@ impl Runtime {
                 self.manager
                     .services_snapshot()
                     .providers_snapshot()
-                    .default_model(&self.config)
+                    .default_model(&self.config.provider_settings())
                     .map(|model| model.to_string_ref())
             })
             .unwrap_or_else(|| {
@@ -1353,7 +1425,7 @@ fn validate_hook_bindings(
 fn sanitized_hook_event(
     event: &BusEvent,
 ) -> Option<(zij_config::extensions::HookEvent, String, serde_json::Value)> {
-    use neurust::bus::kind;
+    use neurust_core::bus::kind;
     use zij_config::extensions::HookEvent;
 
     let session_id = event.session_id.as_ref()?.clone();
@@ -1398,7 +1470,7 @@ fn sanitized_hook_event(
     Some((hook_event, session_id, metadata))
 }
 
-fn apply_system_tool_filter(set: &mut neurust::registry::ToolSet, allowed: Option<&[String]>) {
+fn apply_system_tool_filter(set: &mut neurust_core::registry::ToolSet, allowed: Option<&[String]>) {
     let Some(allowed) = allowed else { return };
     for name in set.names() {
         if !allowed.iter().any(|allowed| allowed == name) {
@@ -1408,8 +1480,8 @@ fn apply_system_tool_filter(set: &mut neurust::registry::ToolSet, allowed: Optio
 }
 
 fn replace_mcp_tools(
-    set: &mut neurust::registry::ToolSet,
-    replacement: &[Arc<dyn neurust::tool::Tool>],
+    set: &mut neurust_core::registry::ToolSet,
+    replacement: &[Arc<ToolRegistration>],
 ) {
     set.remove_mcp();
     for tool in replacement {
@@ -1418,9 +1490,9 @@ fn replace_mcp_tools(
 }
 
 fn replace_mcp_server_tools(
-    set: &mut neurust::registry::ToolSet,
+    set: &mut neurust_core::registry::ToolSet,
     server: &str,
-    replacement: &[Arc<dyn neurust::tool::Tool>],
+    replacement: &[Arc<ToolRegistration>],
 ) {
     let prefix = format!("mcp__{server}__");
     for name in set.names() {
@@ -1435,9 +1507,9 @@ fn replace_mcp_server_tools(
 
 #[cfg(any(target_os = "linux", test))]
 fn mcp_bootstrap_policy(
-    destination: &neurust::tool::NetworkDestination,
+    destination: &neurust_core::tool::NetworkDestination,
     system_ceiling: &zij_config::security_policy::SystemSecurityPolicy,
-) -> Result<neurust::permission::ToolAccessPolicy, String> {
+) -> Result<neurust_core::permission::ToolAccessPolicy, String> {
     let admitted_destinations =
         system_ceiling.intersect_egress("mcp-bootstrap", std::slice::from_ref(destination));
     if admitted_destinations.is_empty() {
@@ -1446,10 +1518,10 @@ fn mcp_bootstrap_policy(
             destination.host, destination.port
         ));
     }
-    Ok(neurust::permission::ToolAccessPolicy {
+    Ok(neurust_core::permission::ToolAccessPolicy {
         egress: admitted_destinations
             .into_iter()
-            .map(|destination| neurust::permission::EgressGrant {
+            .map(|destination| neurust_core::permission::EgressGrant {
                 tool: "mcp-bootstrap".to_owned(),
                 host: destination.host,
                 ports: vec![destination.port],
@@ -1473,10 +1545,10 @@ struct McpTransportContext {
 #[cfg(target_os = "linux")]
 fn mcp_transport_factory(
     server_name: String,
-    config: neurust::config::McpServerConfig,
+    config: neurust_mcp::McpServerConfig,
     timeout: std::time::Duration,
     context: McpTransportContext,
-) -> Result<neurust::mcp::transport::TransportFuture, String> {
+) -> Result<neurust_mcp::mcp::transport::TransportFuture, String> {
     let McpTransportContext {
         executor,
         workspace,
@@ -1505,16 +1577,16 @@ fn mcp_transport_factory(
                 server_name,
                 workspace.clone(),
                 url.to_owned(),
-            )) as Arc<dyn neurust::mcp::transport::HttpAuthorizationProvider>)
+            )) as Arc<dyn neurust_mcp::mcp::transport::HttpAuthorizationProvider>)
         } else {
             None
         };
-        let destination = neurust::mcp::transport::http_destination(url)?;
+        let destination = neurust_mcp::mcp::transport::http_destination(url)?;
         let policy = mcp_bootstrap_policy(&destination, &system_ceiling)?;
         return Ok(Box::pin(async move {
             let bootstrap =
                 crate::egress_broker::admit(&policy, "mcp-bootstrap", &destination).await?;
-            neurust::mcp::transport::transport_for_http_with_egress_and_authorization(
+            neurust_mcp::mcp::transport::transport_for_http_with_egress_and_authorization(
                 &config,
                 timeout,
                 bootstrap.addresses,
@@ -1529,7 +1601,7 @@ fn mcp_transport_factory(
             executor.start_mcp_transport(config, &workspace, timeout).await
         }));
     }
-    neurust::mcp::transport::transport_for(&config, timeout)
+    neurust_mcp::mcp::transport::transport_for(&config, timeout)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1550,7 +1622,7 @@ mod remote_mcp_bootstrap_tests {
 
     #[test]
     fn remote_mcp_bootstrap_requires_explicit_workspace_reload() {
-        let config = neurust::config::McpServerConfig {
+        let config = neurust_mcp::McpServerConfig {
             server_url: Some("https://mcp.example.test/mcp".into()),
             ..Default::default()
         };
@@ -1573,7 +1645,7 @@ mod remote_mcp_bootstrap_tests {
 
     #[test]
     fn oauth_is_restricted_to_per_user_remote_http_servers() {
-        let oauth_config = neurust::config::McpServerConfig {
+        let oauth_config = neurust_mcp::McpServerConfig {
             server_url: Some("https://mcp.example.test/mcp".into()),
             oauth_enabled: true,
             ..Default::default()
@@ -1610,9 +1682,9 @@ mod remote_mcp_bootstrap_tests {
 #[cfg(not(target_os = "linux"))]
 fn unavailable_mcp_transport_factory(
     _server_name: String,
-    _config: neurust::config::McpServerConfig,
+    _config: neurust_mcp::McpServerConfig,
     _timeout: std::time::Duration,
-) -> Result<neurust::mcp::transport::TransportFuture, String> {
+) -> Result<neurust_mcp::mcp::transport::TransportFuture, String> {
     Err("MCP servers are unavailable because this platform has no verified MCP worker transport"
         .to_owned())
 }
@@ -1621,11 +1693,11 @@ fn unavailable_mcp_transport_factory(
 struct ZijAgentMcpEgressAuthorizer;
 
 #[cfg(target_os = "linux")]
-impl neurust::mcp::transport::HttpEgressAuthorizer for ZijAgentMcpEgressAuthorizer {
+impl neurust_mcp::mcp::transport::HttpEgressAuthorizer for ZijAgentMcpEgressAuthorizer {
     fn authorize<'a>(
         &'a self,
-        context: &'a neurust::mcp::transport::CallContext,
-        destination: &'a neurust::tool::NetworkDestination,
+        context: &'a neurust_mcp::mcp::transport::CallContext,
+        destination: &'a neurust_core::tool::NetworkDestination,
     ) -> futures_util::future::BoxFuture<'a, Result<Vec<std::net::SocketAddr>, String>> {
         Box::pin(async move {
             let admitted =
@@ -1644,11 +1716,11 @@ struct SystemDaemonToolExecutor {
 impl ToolExecutor for SystemDaemonToolExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: Value,
         capabilities: ToolExecutionCapabilities,
-    ) -> BoxFuture<'a, neurust::Result<ToolOutput>> {
+    ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
         Box::pin(async move {
             if !workspace_mutation_requested(tool.as_ref(), &input) {
                 return self.inner.execute(tool, context, input, capabilities).await;
@@ -1665,12 +1737,12 @@ impl ToolExecutor for SystemDaemonToolExecutor {
                     "system-daemon workspace mutation requires a verified user-owned worker; this tool has no worker contract",
                 ));
             }
-            let execution_id = format!("exec_{}", neurust::id::ascending());
+            let execution_id = format!("exec_{}", neurust_core::id::ascending());
             let mut request = capabilities
                 .worker_request(
                     tool.as_ref(),
                     input,
-                    neurust::tool::WorkerCallIdentity {
+                    neurust_core::tool::WorkerCallIdentity {
                         execution_id: execution_id.clone(),
                         fence_generation: 1,
                         session_id: context.session_id.clone(),
@@ -1679,7 +1751,7 @@ impl ToolExecutor for SystemDaemonToolExecutor {
                     },
                 )
                 .map_err(|error| Error::tool(tool.name(), error))?;
-            if request.capabilities.workspace != neurust::tool::worker::WorkspaceAccess::None {
+            if request.capabilities.workspace != neurust_core::tool::worker::WorkspaceAccess::None {
                 request.capabilities.workspace_origin =
                     Some(context.workspace_root.canonicalize().map_err(|error| {
                         Error::tool(tool.name(), format!("cannot resolve workspace: {error}"))
@@ -1713,24 +1785,24 @@ impl ToolExecutor for SystemDaemonToolExecutor {
                 ));
             }
             match response.outcome {
-                neurust::tool::worker::WorkerOutcome::Completed { output } => Ok(output),
-                neurust::tool::worker::WorkerOutcome::Failed { kind, message } => {
+                neurust_core::tool::worker::WorkerOutcome::Completed { output } => Ok(output),
+                neurust_core::tool::worker::WorkerOutcome::Failed { kind, message } => {
                     Err(Error::tool(tool.name(), format!("{kind:?}: {message}")))
                 }
             }
         })
     }
 
-    fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, neurust::Result<()>> {
+    fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, neurust_core::Result<()>> {
         self.inner.close_session(session_id)
     }
 
-    fn shutdown<'a>(&'a self) -> BoxFuture<'a, neurust::Result<()>> {
+    fn shutdown<'a>(&'a self) -> BoxFuture<'a, neurust_core::Result<()>> {
         self.inner.shutdown()
     }
 }
 
-fn workspace_mutation_requested(tool: &dyn Tool, input: &Value) -> bool {
+fn workspace_mutation_requested(tool: &ToolRegistration, input: &Value) -> bool {
     // Reading a completed background shell job is daemon-owned bookkeeping.
     // The command that created it must already have gone through the user
     // executor, and this read does not touch the workspace.
@@ -1747,8 +1819,8 @@ fn workspace_mutation_requested(tool: &dyn Tool, input: &Value) -> bool {
     if tool.worker_spec().is_some_and(|spec| {
         matches!(
             spec.workspace,
-            neurust::tool::worker::WorkspaceAccess::ReadWrite
-                | neurust::tool::worker::WorkspaceAccess::TargetWrite
+            neurust_core::tool::worker::WorkspaceAccess::ReadWrite
+                | neurust_core::tool::worker::WorkspaceAccess::TargetWrite
         )
     }) {
         return true;
@@ -1774,15 +1846,15 @@ struct UnsupportedSandboxExecutor;
 impl ToolExecutor for UnsupportedSandboxExecutor {
     fn execute<'a>(
         &'a self,
-        tool: Arc<dyn Tool>,
+        tool: Arc<ToolRegistration>,
         context: &'a ToolContext,
         input: Value,
         _capabilities: ToolExecutionCapabilities,
-    ) -> BoxFuture<'a, neurust::Result<ToolOutput>> {
+    ) -> BoxFuture<'a, neurust_core::Result<ToolOutput>> {
         Box::pin(async move {
             match execution_route(tool.as_ref(), &input) {
                 ToolExecutionRoute::DaemonService => {
-                    return tool.execute_with_capabilities(context, input, _capabilities).await;
+                    return tool.execute(context, input, _capabilities).await;
                 }
                 ToolExecutionRoute::Worker | ToolExecutionRoute::Reject => {}
                 ToolExecutionRoute::ContainerService => {
@@ -1822,8 +1894,8 @@ fn register_mcp_tools(tools: &ToolRegistry, mcp: &McpRegistry, skills: &[Skill])
 fn register_skill_tool(tools: &ToolRegistry, skills: &[Skill]) {
     tools.register(ToolEdit::Remove("skill"));
     if !skills.is_empty() {
-        tools.register(ToolEdit::Add(Arc::new(zij_tools::tool::skill::SkillTool::new(
-            skills.to_vec(),
+        tools.register(ToolEdit::Add(zij_tools::tool::registration(Arc::new(
+            zij_tools::tool::skill::SkillTool::new(skills.to_vec()),
         ))));
     }
 }
@@ -1864,7 +1936,7 @@ async fn provider_registry(
     config: &Config,
     config_walk: &ConfigWalk,
     workspace: &Path,
-    identity: &neurust::Identity,
+    identity: &neurust_core::Identity,
     broker: Option<Arc<crate::credential_broker::BrokerClient>>,
     broker_required: bool,
 ) -> Result<Arc<Registry>, String> {
@@ -1897,7 +1969,7 @@ async fn provider_registry(
     )
     .await?;
 
-    let resolver: Option<neurust::provider::CredentialResolver> = (backend
+    let resolver: Option<neurust_core::provider::CredentialResolver> = (backend
         == zij_config::credential_store::Backend::Keyring
         || uses_chatgpt_plan)
         .then(|| {
@@ -1909,7 +1981,10 @@ async fn provider_registry(
             Arc::new(
                 move |provider_id: String| -> futures_util::future::BoxFuture<
                     'static,
-                    neurust::error::Result<neurust::provider::ProviderCredentials>,
+                    Result<
+                        neurust_core::provider::ProviderCredentials,
+                        neurust_core::provider::ProviderError,
+                    >,
                 > {
                     let config = source_config.clone();
                     let config_walk = source_walk.clone();
@@ -1924,14 +1999,17 @@ async fn provider_registry(
                             )
                             .await
                             .map_err(|error| {
-                                neurust::Error::provider(provider_id.clone(), error)
+                                neurust_core::provider::ProviderError::new(
+                                    provider_id.clone(),
+                                    error,
+                                )
                             })?;
-                            return Ok(neurust::provider::ProviderCredentials {
+                            return Ok(neurust_core::provider::ProviderCredentials {
                                 api_key: None,
                                 headers: Default::default(),
                                 oauth_access_token: Some(profile.access_token),
                                 request_profile:
-                                    neurust::provider::ProviderRequestProfile::ChatGptPlan,
+                                    neurust_core::provider::ProviderRequestProfile::ChatGptPlan,
                             });
                         }
                         let mut config = config;
@@ -1945,21 +2023,23 @@ async fn provider_registry(
                             broker_required,
                         )
                         .await
-                        .map_err(|error| neurust::Error::provider(provider_id.clone(), error))?;
+                        .map_err(|error| {
+                            neurust_core::provider::ProviderError::new(provider_id.clone(), error)
+                        })?;
                         let provider = resolved.provider(&provider_id).ok_or_else(|| {
-                            neurust::Error::provider(
+                            neurust_core::provider::ProviderError::new(
                                 provider_id.clone(),
                                 "provider credential configuration disappeared",
                             )
                         })?;
-                        Ok(neurust::provider::ProviderCredentials {
+                        Ok(neurust_core::provider::ProviderCredentials {
                             api_key: provider.key(),
                             headers: provider.headers(),
                             ..Default::default()
                         })
                     })
                 },
-            ) as neurust::provider::CredentialResolver
+            ) as neurust_core::provider::CredentialResolver
         });
 
     let mut registry_config = available_config.clone();
@@ -1969,9 +2049,9 @@ async fn provider_registry(
     let additional_available =
         if has_chatgpt_profile { vec!["openai".to_owned()] } else { Vec::new() };
     Ok(Arc::new(Registry::build_with_credential_resolver_and_available_providers(
-        &registry_config,
+        &registry_config.provider_settings(),
         Catalog::bundled(),
-        identity,
+        &identity.user_agent(),
         resolver,
         &additional_available,
     )))
@@ -1994,7 +2074,7 @@ fn configure_chatgpt_plan_provider(config: &mut Config) -> Result<(), String> {
 #[cfg(test)]
 mod chatgpt_provider_tests {
     use super::{Catalog, Registry, configure_chatgpt_plan_provider};
-    use neurust::config::{Config, ModelOverride, ProviderConfig};
+    use neurust_core::config::{Config, ModelOverride, ProviderConfig};
 
     #[test]
     fn chatgpt_auth_forces_fixed_responses_transport_and_drops_api_secrets() {
@@ -2018,14 +2098,14 @@ mod chatgpt_provider_tests {
         assert!(provider.headers.is_empty());
         assert!(provider.models.contains_key("gpt-test"));
         let registry = Registry::build_with_credential_resolver_and_available_providers(
-            &config,
+            &config.provider_settings(),
             Catalog::bundled(),
-            &zij_config::identity::identity(),
+            &zij_config::identity::identity().user_agent(),
             None,
             &["openai".to_owned()],
         );
         let client = registry.client("openai").unwrap();
-        assert_eq!(client.dialect, neurust::provider::Dialect::Responses);
+        assert_eq!(client.dialect, neurust_core::provider::Dialect::Responses);
         assert_eq!(client.base_url, "https://api.openai.com/v1");
     }
 
@@ -2042,7 +2122,7 @@ mod chatgpt_provider_tests {
 #[cfg(test)]
 mod lifecycle_hook_tests {
     use super::{BusEvent, sanitized_hook_event};
-    use neurust::bus::kind;
+    use neurust_core::bus::kind;
     use serde_json::json;
     use zij_config::extensions::HookEvent;
 
@@ -2109,13 +2189,13 @@ mod system_tool_filter_tests {
         workspace_mutation_requested,
     };
     use futures_util::future::BoxFuture;
-    use neurust::tool::{Tool, ToolContext, ToolOutput};
     use serde_json::{Value, json};
     use std::sync::Arc;
+    use zij_tools::tool::{ToolContext, ToolOutput, ZijToolDefinition, registration};
 
     struct NamedTool(&'static str);
 
-    impl Tool for NamedTool {
+    impl ZijToolDefinition for NamedTool {
         fn name(&self) -> &'static str {
             self.0
         }
@@ -2132,7 +2212,7 @@ mod system_tool_filter_tests {
             &'a self,
             _context: &'a ToolContext,
             _input: Value,
-        ) -> BoxFuture<'a, neurust::error::Result<ToolOutput>> {
+        ) -> BoxFuture<'a, neurust_core::error::Result<ToolOutput>> {
             Box::pin(async { Ok(ToolOutput::default()) })
         }
     }
@@ -2141,8 +2221,8 @@ mod system_tool_filter_tests {
     fn mcp_tool_replacement_keeps_builtin_tools_and_replaces_the_old_set() {
         let registry = zij_tools::toolbox::builtin();
         let mut set = registry.scope();
-        set.add(Arc::new(NamedTool("mcp__old__search")));
-        let replacement: Vec<Arc<dyn Tool>> = vec![Arc::new(NamedTool("mcp__new__search"))];
+        set.add(registration(Arc::new(NamedTool("mcp__old__search"))));
+        let replacement = vec![registration(Arc::new(NamedTool("mcp__new__search")))];
 
         replace_mcp_tools(&mut set, &replacement);
 
@@ -2156,9 +2236,9 @@ mod system_tool_filter_tests {
     fn one_server_reconnect_keeps_other_mcp_tools_and_builtins() {
         let registry = zij_tools::toolbox::builtin();
         let mut set = registry.scope();
-        set.add(Arc::new(NamedTool("mcp__alpha__old")));
-        set.add(Arc::new(NamedTool("mcp__beta__keep")));
-        let replacement: Vec<Arc<dyn Tool>> = vec![Arc::new(NamedTool("mcp__alpha__new"))];
+        set.add(registration(Arc::new(NamedTool("mcp__alpha__old"))));
+        set.add(registration(Arc::new(NamedTool("mcp__beta__keep"))));
+        let replacement = vec![registration(Arc::new(NamedTool("mcp__alpha__new")))];
 
         replace_mcp_server_tools(&mut set, "alpha", &replacement);
 
@@ -2194,11 +2274,11 @@ mod system_tool_filter_tests {
     }
 
     struct WorkerContractTool {
-        access: neurust::tool::worker::WorkspaceAccess,
+        access: neurust_core::tool::worker::WorkspaceAccess,
         name: &'static str,
     }
 
-    impl Tool for WorkerContractTool {
+    impl ZijToolDefinition for WorkerContractTool {
         fn name(&self) -> &'static str {
             self.name
         }
@@ -2211,12 +2291,12 @@ mod system_tool_filter_tests {
             json!({"type": "object"})
         }
 
-        fn worker_spec(&self) -> Option<neurust::tool::worker::WorkerSpec> {
-            Some(neurust::tool::worker::WorkerSpec::new(
+        fn worker_spec(&self) -> Option<neurust_core::tool::worker::WorkerSpec> {
+            Some(neurust_core::tool::worker::WorkerSpec::new(
                 "test.worker",
                 Value::Null,
                 self.access,
-                neurust::tool::worker::DefaultResourceLimits {
+                neurust_core::tool::worker::DefaultResourceLimits {
                     memory_bytes: 1,
                     process_count: 1,
                     output_bytes: 1,
@@ -2230,25 +2310,34 @@ mod system_tool_filter_tests {
             &'a self,
             _context: &'a ToolContext,
             _input: Value,
-        ) -> BoxFuture<'a, neurust::error::Result<ToolOutput>> {
+        ) -> BoxFuture<'a, neurust_core::error::Result<ToolOutput>> {
             Box::pin(async { Ok(ToolOutput::default()) })
         }
     }
 
     #[test]
     fn system_daemon_routes_write_worker_contracts_through_the_user_executor() {
-        use neurust::tool::worker::WorkspaceAccess;
+        use neurust_core::tool::worker::WorkspaceAccess;
 
         assert!(workspace_mutation_requested(
-            &WorkerContractTool { access: WorkspaceAccess::ReadWrite, name: "worker_contract" },
+            &registration(Arc::new(WorkerContractTool {
+                access: WorkspaceAccess::ReadWrite,
+                name: "worker_contract"
+            })),
             &Value::Null,
         ));
         assert!(workspace_mutation_requested(
-            &WorkerContractTool { access: WorkspaceAccess::TargetWrite, name: "worker_contract" },
+            &registration(Arc::new(WorkerContractTool {
+                access: WorkspaceAccess::TargetWrite,
+                name: "worker_contract"
+            })),
             &Value::Null,
         ));
         assert!(!workspace_mutation_requested(
-            &WorkerContractTool { access: WorkspaceAccess::ReadOnly, name: "worker_contract" },
+            &registration(Arc::new(WorkerContractTool {
+                access: WorkspaceAccess::ReadOnly,
+                name: "worker_contract"
+            })),
             &Value::Null,
         ));
     }
@@ -2257,10 +2346,10 @@ mod system_tool_filter_tests {
     fn daemon_local_shell_job_reads_are_not_workspace_mutations() {
         let input = json!({"id": "job_123", "limit": 1024});
         assert!(!workspace_mutation_requested(
-            &WorkerContractTool {
-                access: neurust::tool::worker::WorkspaceAccess::ReadWrite,
+            &registration(Arc::new(WorkerContractTool {
+                access: neurust_core::tool::worker::WorkspaceAccess::ReadWrite,
                 name: "shell",
-            },
+            })),
             &input,
         ));
     }
@@ -2269,8 +2358,8 @@ mod system_tool_filter_tests {
 #[cfg(all(test, not(target_os = "linux")))]
 mod unavailable_mcp_transport_tests {
     use super::unavailable_mcp_transport_factory;
-    use neurust::config::McpServerConfig;
-    use neurust::mcp::McpRegistry;
+    use neurust_mcp::McpServerConfig;
+    use neurust_mcp::mcp::McpRegistry;
     use std::collections::HashMap;
 
     #[tokio::test]
@@ -2285,7 +2374,7 @@ mod unavailable_mcp_transport_tests {
         )]);
         let registry = McpRegistry::connect_all_with_transport_factory(
             &config,
-            &neurust::Identity::anonymous(),
+            &neurust_core::Identity::anonymous(),
             unavailable_mcp_transport_factory,
         )
         .await;
@@ -2299,10 +2388,10 @@ mod unavailable_mcp_transport_tests {
 
 #[cfg(test)]
 mod mcp_integration_fixture_tests {
-    use neurust::config::McpServerConfig;
-    use neurust::mcp::McpRegistry;
-    use neurust::mcp::transport::{StdioTransport, Transport, TransportFuture};
-    use neurust::tool::NetworkDestination;
+    use neurust_core::tool::NetworkDestination;
+    use neurust_mcp::McpServerConfig;
+    use neurust_mcp::mcp::McpRegistry;
+    use neurust_mcp::mcp::transport::{StdioTransport, Transport, TransportFuture};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -2451,7 +2540,7 @@ mod mcp_integration_fixture_tests {
 
         let registry = McpRegistry::connect_all_with_transport_factory(
             &config,
-            &neurust::Identity::anonymous(),
+            &neurust_core::Identity::anonymous(),
             single_transport_factory(Box::new(transport)),
         )
         .await;
@@ -2486,12 +2575,13 @@ mod mcp_integration_fixture_tests {
             },
         )]);
 
-        let failed = McpRegistry::connect_all(&config, &neurust::Identity::anonymous()).await;
+        let failed = McpRegistry::connect_all(&config, &neurust_core::Identity::anonymous()).await;
         assert_eq!(failed.server_count(), 0);
         assert_eq!(failed.failures().len(), 1);
         assert!(failed.failures()[0].reason.contains("HTTP 503"));
 
-        let recovered = McpRegistry::connect_all(&config, &neurust::Identity::anonymous()).await;
+        let recovered =
+            McpRegistry::connect_all(&config, &neurust_core::Identity::anonymous()).await;
         assert_eq!(recovered.server_count(), 1);
         assert!(recovered.failures().is_empty());
         assert!(recovered.tools().iter().any(|tool| tool.name() == "mcp__remote__search"));
@@ -2526,7 +2616,7 @@ mod mcp_integration_fixture_tests {
         ]);
         let registry = McpRegistry::connect_all_with_transport_factory(
             &config,
-            &neurust::Identity::anonymous(),
+            &neurust_core::Identity::anonymous(),
             move |name, _config, _timeout| {
                 if name == "broken" {
                     return Err("fixture process failed to start".to_owned());
@@ -2558,8 +2648,10 @@ mod mcp_bootstrap_policy_tests {
 
     #[test]
     fn remote_mcp_bootstrap_intersects_the_system_egress_ceiling() {
-        let destination =
-            neurust::tool::NetworkDestination { host: "mcp.example.test".to_owned(), port: 443 };
+        let destination = neurust_core::tool::NetworkDestination {
+            host: "mcp.example.test".to_owned(),
+            port: 443,
+        };
         let ceiling = zij_config::security_policy::SystemSecurityPolicy::from_config(
             &toml::from_str("[security.egress]\n").expect("valid TOML"),
         )
@@ -2572,8 +2664,10 @@ mod mcp_bootstrap_policy_tests {
 
     #[test]
     fn remote_mcp_bootstrap_is_allowed_when_no_system_egress_ceiling_exists() {
-        let destination =
-            neurust::tool::NetworkDestination { host: "mcp.example.test".to_owned(), port: 443 };
+        let destination = neurust_core::tool::NetworkDestination {
+            host: "mcp.example.test".to_owned(),
+            port: 443,
+        };
 
         let policy = mcp_bootstrap_policy(
             &destination,

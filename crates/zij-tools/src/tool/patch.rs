@@ -25,7 +25,7 @@
 //! if the tool is absent. Offering all three costs a turn of choosing, which is
 //! visible and recoverable.
 
-use super::{Tool, ToolContext, ToolOutput, object_schema, resolve_path};
+use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema, resolve_path};
 use crate::util::patch::{self, Hunk};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
@@ -292,7 +292,7 @@ fn restore_original(ctx: &ToolContext, staged: &StagedRestore) -> Result<()> {
     }
 }
 
-impl Tool for PatchTool {
+impl ZijToolDefinition for PatchTool {
     fn name(&self) -> &'static str {
         "patch"
     }
@@ -761,12 +761,12 @@ mod tests {
             cwd: root.to_path_buf(),
             workspace_root: root.to_path_buf(),
             workspace_fs: None,
+            output_store: None,
             bus: neurust_core::bus::Bus::new(8),
             permissions: None,
             subagent: None,
             interaction: None,
             interrupt: None,
-            shell: None,
             identity,
         }
     }

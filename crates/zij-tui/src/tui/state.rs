@@ -2,8 +2,8 @@
 //! bus — nothing here invents content the model did not produce.
 
 use crate::runtime::UiRuntime;
-use neurust::bus::{Event, kind};
-use neurust::session::{Attachment, AttachmentKind, PromptInput};
+use neurust_core::bus::{Event, kind};
+use neurust_core::session::{Attachment, AttachmentKind, PromptInput};
 use neurust_store::{PartKind, Role};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
@@ -13,8 +13,8 @@ const MAX_REVIEW_TOOL_DETAIL_CHARS: usize = 4_096;
 
 #[derive(serde::Deserialize)]
 struct TranscriptEntry {
-    message: neurust::model::Message,
-    parts: Vec<neurust::model::Part>,
+    message: neurust_core::model::Message,
+    parts: Vec<neurust_core::model::Part>,
 }
 
 /// Messages loaded into the transcript when a session is opened.
@@ -284,7 +284,7 @@ fn bounded_tool_detail(text: &str) -> String {
 fn verified_controls_detail(metadata: Option<&serde_json::Value>) -> Option<String> {
     let snapshot = metadata?.get("verified_controls")?;
     if snapshot.get("schema").and_then(serde_json::Value::as_str)
-        != Some(neurust::sandbox::VERIFIED_CONTROLS_METADATA_SCHEMA)
+        != Some(neurust_core::sandbox::VERIFIED_CONTROLS_METADATA_SCHEMA)
     {
         return None;
     }
@@ -334,7 +334,7 @@ fn delegation_progress_notice(kind: &str, data: &serde_json::Value) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("unknown session");
     let agent = data.get("agent").and_then(serde_json::Value::as_str).unwrap_or("unknown agent");
-    let phase = if kind == neurust::bus::kind::SESSION_DELEGATION_FINISHED {
+    let phase = if kind == neurust_core::bus::kind::SESSION_DELEGATION_FINISHED {
         data.get("outcome").and_then(serde_json::Value::as_str).unwrap_or("finished")
     } else {
         "started"
@@ -601,13 +601,13 @@ struct ContextBreakdown {
 }
 
 impl ContextBreakdown {
-    fn from_history(history: &[neurust::model::MessageWithParts]) -> Self {
+    fn from_history(history: &[neurust_core::model::MessageWithParts]) -> Self {
         let mut breakdown = Self::default();
         for entry in history {
             for part in &entry.parts {
                 match part.kind {
                     PartKind::Text | PartKind::Reasoning => {
-                        let tokens = neurust::util::estimate_tokens(
+                        let tokens = zij_tools::util::estimate_tokens(
                             part.text.as_deref().unwrap_or_default(),
                         ) as u64;
                         match entry.message.role {
@@ -621,10 +621,10 @@ impl ContextBreakdown {
                         }
                     }
                     PartKind::Tool => {
-                        let output = neurust::util::estimate_tokens(
+                        let output = zij_tools::util::estimate_tokens(
                             part.tool_output.as_deref().unwrap_or_default(),
                         ) as u64;
-                        let error = neurust::util::estimate_tokens(
+                        let error = zij_tools::util::estimate_tokens(
                             part.tool_error.as_deref().unwrap_or_default(),
                         ) as u64;
                         breakdown.tools = breakdown
@@ -749,7 +749,7 @@ mod usage_format_tests {
         .unwrap();
         let history: Vec<_> = entries
             .into_iter()
-            .map(|entry| neurust::model::MessageWithParts {
+            .map(|entry| neurust_core::model::MessageWithParts {
                 message: entry.message,
                 parts: entry.parts,
             })
@@ -759,7 +759,7 @@ mod usage_format_tests {
         assert!(breakdown.user > 0);
         assert!(breakdown.assistant > 0);
         assert!(breakdown.tools > 8);
-        assert_eq!(breakdown.total(), neurust::session::history::estimate_tokens(&history));
+        assert_eq!(breakdown.total(), neurust_core::session::history::estimate_tokens(&history));
     }
 }
 
@@ -865,10 +865,10 @@ mod review_tests {
     #[test]
     fn tool_detail_shows_verified_controls_separately_from_requested_boundary() {
         let metadata = serde_json::json!({
-            "schema": neurust::permission::PERMISSION_REQUEST_METADATA_SCHEMA,
+            "schema": neurust_core::permission::PERMISSION_REQUEST_METADATA_SCHEMA,
             "sandbox_mode": "secure",
             "verified_controls": {
-                "schema": neurust::sandbox::VERIFIED_CONTROLS_METADATA_SCHEMA,
+                "schema": neurust_core::sandbox::VERIFIED_CONTROLS_METADATA_SCHEMA,
                 "status": "degraded",
                 "backend_id": "linux.cgroup-v2-worker",
                 "controls": ["workspace_boundary", "timeout"],
@@ -1400,7 +1400,8 @@ pub struct App {
     command_expansion_tx: Option<tokio::sync::mpsc::UnboundedSender<CommandExpansionResult>>,
     terminal_command_tx: Option<tokio::sync::mpsc::UnboundedSender<TerminalCommandRequest>>,
     pending_command_expansion: bool,
-    ready_command_expansion: Option<(String, String, String, Option<neurust::command::Expansion>)>,
+    ready_command_expansion:
+        Option<(String, String, String, Option<neurust_core::command::Expansion>)>,
     check_tx: Option<tokio::sync::mpsc::UnboundedSender<CheckResult>>,
     pending_check: bool,
     review_restore_tx: Option<tokio::sync::mpsc::UnboundedSender<ReviewRestoreResult>>,
@@ -1454,7 +1455,7 @@ pub struct App {
     /// The model can read their output through the tool; the user could not see
     /// them at all. A build that takes ten minutes and says nothing on screen is
     /// indistinguishable from a hang.
-    pub jobs: Vec<neurust::shell::Job>,
+    pub jobs: Vec<neurust_shell::Job>,
     /// What the palette is filtering on, and which of the survivors is selected.
     ///
     /// Also deliberately outside `Mode::Palette`, for the same reason: they are
@@ -1485,7 +1486,7 @@ pub struct App {
     /// runtime, so the list cannot change under the cursor mid-navigation.
     /// Re-taken by `/reload`, which is the moment a user who just wrote a
     /// `SKILL.md` expects to see it.
-    pub skills: Vec<neurust::skill::Skill>,
+    pub skills: Vec<neurust_core::skill::Skill>,
     pub skill_index: usize,
     pub file_candidates: Vec<String>,
     pub file_filter: String,
@@ -1655,7 +1656,7 @@ pub struct CommandExpansionResult {
     pub typed: String,
     pub session_id: String,
     pub submission_id: String,
-    pub result: Result<Option<neurust::command::Expansion>, String>,
+    pub result: Result<Option<neurust_core::command::Expansion>, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2125,7 +2126,7 @@ pub struct SessionPolicySnapshot {
         crate::security_policy::SandboxCapability,
         crate::security_policy::SandboxSelection,
     >,
-    pub shell_egress: Vec<neurust::tool::NetworkDestination>,
+    pub shell_egress: Vec<neurust_core::tool::NetworkDestination>,
 }
 
 /// A question the model asked, waiting to be answered.
@@ -2164,7 +2165,7 @@ pub struct QuestionField {
 
 impl QuestionField {
     #[must_use]
-    pub fn new(prompt: &neurust::interaction::Prompt) -> Self {
+    pub fn new(prompt: &neurust_core::interaction::Prompt) -> Self {
         QuestionField {
             question: prompt.question.clone(),
             header: prompt.header.clone(),
@@ -5378,7 +5379,7 @@ impl App {
         if id.is_empty() {
             return;
         }
-        let Ok(questions) = serde_json::from_value::<Vec<neurust::interaction::Prompt>>(
+        let Ok(questions) = serde_json::from_value::<Vec<neurust_core::interaction::Prompt>>(
             data.get("questions").cloned().unwrap_or(serde_json::Value::Null),
         ) else {
             self.rows
@@ -5541,6 +5542,9 @@ impl App {
                 "question dismissed — the model was told you did not answer".to_string(),
             ),
             Ok(false) => self.set_status("another attached UI already answered".to_string()),
+            Err(error) if error.contains("(stale)") => {
+                self.set_status("question is no longer active".to_string())
+            }
             Err(error) => self.set_status(format!("could not dismiss question: {error}")),
         }
     }
@@ -5704,7 +5708,9 @@ impl App {
         let expanded = match &expansion {
             Some(expansion) => expansion.text.clone(),
             None => {
-                if let Err(err) = neurust::command::check_expansion(&typed, &runtime.commands()) {
+                if let Err(err) =
+                    neurust_core::command::check_expansion(&typed, &runtime.commands())
+                {
                     self.push_row(Row::Notice { text: err });
                     return;
                 }
@@ -5787,13 +5793,13 @@ impl App {
         // Resolved here rather than in the engine: the engine has skills but not
         // the *user's* intent, and an `@name` only means something because someone
         // typed it. A message with no mention is sent untouched.
-        let (text, mentions) = neurust::skill::resolve_mentions(&expanded, &runtime.skills());
+        let (text, mentions) = neurust_core::skill::resolve_mentions(&expanded, &runtime.skills());
         for name in &mentions.unknown {
             self.push_row(Row::Notice { text: format!("no skill named `@{name}`") });
         }
         let mut input = PromptInput::new(text);
         if self.voice.mode.speaks_replies() {
-            input.response_style = neurust::session::PromptResponseStyle::Spoken;
+            input.response_style = neurust_core::session::PromptResponseStyle::Spoken;
         }
         input.attachments = attachments;
         let fingerprint = serde_json::to_string(&input).map_err(|error| error.to_string());
@@ -6349,7 +6355,7 @@ impl App {
             "/quit" | "/exit" => self.should_quit = true,
             "" => {}
             other => {
-                if neurust::command::plan(line, &runtime.commands()).is_some() {
+                if neurust_core::command::plan(line, &runtime.commands()).is_some() {
                     self.composer = line.to_string();
                     self.composer_cursor = self.composer.len();
                     self.submit(runtime, tokio);
@@ -6496,7 +6502,7 @@ impl App {
     /// for every frame of a build would be worse than the drift, and the shell
     /// tests fail first if the two stop agreeing.
     fn remember_job(&mut self, data: &serde_json::Value) {
-        let Ok(job) = serde_json::from_value::<neurust::shell::Job>(data.clone()) else {
+        let Ok(job) = serde_json::from_value::<neurust_shell::Job>(data.clone()) else {
             return;
         };
         match self.jobs.iter().position(|existing| existing.id == job.id) {
@@ -6689,7 +6695,7 @@ impl App {
                 return;
             }
         };
-        let prompt = neurust::session::PromptInput {
+        let prompt = neurust_core::session::PromptInput {
             text: review_agent_prompt(&paths, focus.as_ref()),
             ..Default::default()
         };
@@ -6861,13 +6867,14 @@ impl App {
     pub fn stop_job(&mut self, runtime: &UiRuntime, tokio: &tokio::runtime::Handle) {
         let Some(id) = self.output().map(|view| view.id.clone()) else { return };
         let session_id = self.session_id.clone().unwrap_or_default();
-        self.status = match tokio
+        let status = match tokio
             .block_on(runtime.workspace_client().attach_session(session_id).kill_shell_job(&id))
         {
             Ok(true) => "stopping".to_string(),
             Ok(false) => "it had already finished".to_string(),
             Err(error) => format!("could not stop job: {error}"),
         };
+        self.set_status(status);
         self.refresh_output(runtime, tokio);
     }
 
@@ -7398,7 +7405,7 @@ impl App {
 
     /// The skill under the cursor.
     #[must_use]
-    pub fn chosen_skill(&self) -> Option<&neurust::skill::Skill> {
+    pub fn chosen_skill(&self) -> Option<&neurust_core::skill::Skill> {
         self.skills.get(self.skill_index)
     }
 
@@ -7742,7 +7749,7 @@ impl App {
         if self.is_running(session) {
             return Err("interrupt the turn before reverting".to_string());
         }
-        let report: neurust::session::RevertReport = tokio
+        let report: neurust_core::session::RevertReport = tokio
             .block_on(
                 runtime
                     .workspace_client()
@@ -7807,7 +7814,7 @@ impl App {
                     .mutate("undo_revert", serde_json::Value::Null),
             )
             .and_then(|value| {
-                serde_json::from_value::<neurust::session::UndoReport>(value)
+                serde_json::from_value::<neurust_core::session::UndoReport>(value)
                     .map_err(|err| err.to_string())
             }) {
             Ok(report) => {
@@ -7966,7 +7973,7 @@ impl App {
                     .mutate("revert", serde_json::Value::Null),
             )
             .and_then(|value| {
-                serde_json::from_value::<neurust::session::RevertReport>(value)
+                serde_json::from_value::<neurust_core::session::RevertReport>(value)
                     .map_err(|err| err.to_string())
             }) {
             Ok(report) => {
@@ -8515,7 +8522,7 @@ impl App {
         if query.trim().eq_ignore_ascii_case("refresh") {
             match tokio.block_on(runtime.workspace_client().refresh_catalog()) {
                 Ok(result) => {
-                    match serde_json::from_value::<neurust::catalog::Catalog>(
+                    match serde_json::from_value::<neurust_core::catalog::Catalog>(
                         result["catalog"].clone(),
                     ) {
                         Ok(catalog) => match runtime.install_model_catalog(catalog) {
@@ -9589,7 +9596,7 @@ impl App {
         tool: Option<&str>,
         text: &str,
     ) {
-        if text.len() > neurust::prompt::PromptLayers::MAX_OVERLAY_BYTES {
+        if text.len() > neurust_core::prompt::PromptLayers::MAX_OVERLAY_BYTES {
             self.push_row(Row::Notice { text: "prompt overlay exceeds the 64 KiB limit".into() });
             return;
         }
@@ -9667,7 +9674,7 @@ impl App {
             });
             return;
         };
-        if text.len() > neurust::prompt::PromptLayers::MAX_OVERLAY_BYTES {
+        if text.len() > neurust_core::prompt::PromptLayers::MAX_OVERLAY_BYTES {
             self.push_row(Row::Notice { text: "prompt overlay exceeds the 64 KiB limit".into() });
             return;
         }
@@ -10511,7 +10518,7 @@ impl App {
 
         let history: Vec<_> = entries
             .into_iter()
-            .map(|entry| neurust::model::MessageWithParts {
+            .map(|entry| neurust_core::model::MessageWithParts {
                 message: entry.message,
                 parts: entry.parts,
             })
@@ -10696,7 +10703,9 @@ impl App {
         let (provider, model) = model.split_once('/')?;
         runtime
             .map(UiRuntime::model_catalog)
-            .unwrap_or_else(|| std::sync::Arc::new(neurust::catalog::Catalog::bundled().clone()))
+            .unwrap_or_else(|| {
+                std::sync::Arc::new(neurust_core::catalog::Catalog::bundled().clone())
+            })
             .context_limit(provider, model)
     }
 
@@ -10816,7 +10825,7 @@ fn session_policy_text(
         crate::security_policy::SandboxCapability,
         crate::security_policy::SandboxSelection,
     >,
-    egress: &[neurust::tool::NetworkDestination],
+    egress: &[neurust_core::tool::NetworkDestination],
 ) -> String {
     let mut lines = vec!["session capability policy".to_string()];
     for capability in [
@@ -10968,7 +10977,7 @@ fn browser_network_scope_notice(scope: crate::security_policy::NetworkScope) -> 
     }
 }
 
-fn parse_shell_egress(value: &str) -> Result<Vec<neurust::tool::NetworkDestination>, String> {
+fn parse_shell_egress(value: &str) -> Result<Vec<neurust_core::tool::NetworkDestination>, String> {
     if value.trim().eq_ignore_ascii_case("clear") {
         return Ok(Vec::new());
     }
@@ -10991,7 +11000,7 @@ fn parse_shell_egress(value: &str) -> Result<Vec<neurust::tool::NetworkDestinati
         if host.trim().is_empty() {
             return Err(format!("missing host in {item:?}"));
         }
-        destinations.push(neurust::tool::NetworkDestination {
+        destinations.push(neurust_core::tool::NetworkDestination {
             host: host.trim().to_ascii_lowercase(),
             port,
         });
@@ -11059,7 +11068,7 @@ mod session_policy_tests {
         );
         let text = session_policy_text(
             &modes,
-            &[neurust::tool::NetworkDestination { host: "example.test".into(), port: 443 }],
+            &[neurust_core::tool::NetworkDestination { host: "example.test".into(), port: 443 }],
         );
         assert!(text.contains("workspace_fs: secure"));
         assert!(text.contains("shell: minimal (acknowledged)"));
@@ -11930,8 +11939,8 @@ fn format_diagnostic(diagnostic: &CheckDiagnostic) -> String {
 }
 
 fn model_catalog_matches(
-    provider: &neurust::catalog::ProviderEntry,
-    model: &neurust::catalog::ModelEntry,
+    provider: &neurust_core::catalog::ProviderEntry,
+    model: &neurust_core::catalog::ModelEntry,
     query: &str,
 ) -> bool {
     let mut searchable = format!(
@@ -12096,7 +12105,7 @@ mod mode_tests {
     /// outside a test will ever want. The spool file does not exist and is never
     /// read: what is asked of this view is which mode it is, not what a log says.
     fn output_view() -> OutputView {
-        OutputView::open(&neurust::shell::Job {
+        OutputView::open(&neurust_shell::Job {
             id: "sh_test".into(),
             session_id: "ses_test".into(),
             command: "cargo build".into(),
@@ -12105,7 +12114,7 @@ mod mode_tests {
             started_at: 0,
             sequence: 0,
             elapsed_ms: None,
-            outcome: neurust::shell::Outcome::Running,
+            outcome: neurust_shell::Outcome::Running,
             bytes: 0,
         })
     }
@@ -12384,14 +12393,14 @@ mod mcp_status_tests {
                 {"action": "shell", "resource": "*", "effect": "deny"}
             ])
         );
-        let profile: neurust::config::AgentConfig =
+        let profile: neurust_core::config::AgentConfig =
             serde_json::from_value(serde_json::json!({"permissions": updated}))
                 .expect("Neurust accepts the generated permission list");
         let rules = profile.permissions.expect("permission rules retained");
         assert!(rules.rules().iter().any(|rule| {
             rule.action == "write"
                 && rule.resource == "src/**"
-                && rule.effect == neurust::config::Effect::Allow
+                && rule.effect == neurust_core::config::Effect::Allow
         }));
     }
 
@@ -12641,14 +12650,14 @@ mod model_catalog_tests {
 
     #[test]
     fn catalog_search_matches_provider_model_and_capabilities_case_insensitively() {
-        let provider = neurust::catalog::ProviderEntry {
+        let provider = neurust_core::catalog::ProviderEntry {
             id: "example-cloud".into(),
             name: "Example Cloud".into(),
             api: "openai-compatible".into(),
             env: Vec::new(),
             models: Vec::new(),
         };
-        let model = neurust::catalog::ModelEntry {
+        let model = neurust_core::catalog::ModelEntry {
             id: "vision-reasoner".into(),
             name: "Vision Reasoner".into(),
             tools: true,
@@ -12730,13 +12739,16 @@ mod delegation_progress_tests {
             "agent": "review",
         });
         assert_eq!(
-            delegation_progress_notice(neurust::bus::kind::SESSION_DELEGATION_STARTED, &data),
+            delegation_progress_notice(neurust_core::bus::kind::SESSION_DELEGATION_STARTED, &data),
             "delegation started · inspect tests · review · ses_child"
         );
         let mut completed = data;
         completed["outcome"] = serde_json::Value::String("succeeded".into());
         assert_eq!(
-            delegation_progress_notice(neurust::bus::kind::SESSION_DELEGATION_FINISHED, &completed),
+            delegation_progress_notice(
+                neurust_core::bus::kind::SESSION_DELEGATION_FINISHED,
+                &completed
+            ),
             "delegation succeeded · inspect tests · review · ses_child"
         );
     }

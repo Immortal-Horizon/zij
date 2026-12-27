@@ -1,7 +1,7 @@
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
-use neurust::tool::{ToolContext, ToolExecutionCapabilities, ToolExecutor};
+use neurust_core::tool::{ToolContext, ToolExecutionCapabilities, ToolExecutor};
 use sha2::{Digest, Sha256};
 use std::mem::size_of_val;
 use std::os::windows::ffi::OsStrExt;
@@ -87,27 +87,27 @@ async fn real_worker_reads_only_through_the_workspace_broker() {
     let executable = Path::new(env!("CARGO_BIN_EXE_zij"));
     let _profile = register_workspace_profile(&workspace, executable);
 
-    let identity = Arc::new(neurust::identity::Identity::anonymous());
+    let identity = Arc::new(neurust_core::identity::Identity::anonymous());
     let mut context = ToolContext {
         workspace_fs: None,
+        output_store: None,
         identity: identity.clone(),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_windows_integration".into(),
         message_id: "msg_windows_integration".into(),
         call_id: "call_windows_integration".into(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: workspace.clone(),
         workspace_root: workspace.clone(),
-        bus: neurust::bus::Bus::new(8),
+        bus: neurust_core::bus::Bus::new(8),
         permissions: None,
     };
     let executor = zij_engine::WindowsSandboxExecutor::new().with_worker_executable(executable);
     let output = executor
         .execute(
-            Arc::new(ReadTool),
+            zij_tools::tool::registration(Arc::new(ReadTool)),
             &context,
             serde_json::json!({"path": "visible.txt"}),
             ToolExecutionCapabilities::default(),
@@ -120,7 +120,7 @@ async fn real_worker_reads_only_through_the_workspace_broker() {
     context.call_id = "call_windows_secret_denial".into();
     let error = executor
         .execute(
-            Arc::new(ReadTool),
+            zij_tools::tool::registration(Arc::new(ReadTool)),
             &context,
             serde_json::json!({"path": ".env"}),
             ToolExecutionCapabilities::default(),
@@ -135,7 +135,7 @@ async fn real_worker_reads_only_through_the_workspace_broker() {
     context.call_id = "call_windows_brokered_write".into();
     executor
         .execute(
-            Arc::new(WriteTool::new(Default::default())),
+            zij_tools::tool::registration(Arc::new(WriteTool::new(Default::default()))),
             &context,
             serde_json::json!({"path": "created.txt", "content": "brokered write"}),
             ToolExecutionCapabilities::default(),
@@ -149,7 +149,7 @@ async fn real_worker_reads_only_through_the_workspace_broker() {
     context.call_id = "call_windows_workspace_escape".into();
     let error = executor
         .execute(
-            Arc::new(WriteTool::new(Default::default())),
+            zij_tools::tool::registration(Arc::new(WriteTool::new(Default::default()))),
             &context,
             serde_json::json!({"path": "../outside.txt", "content": "escaped"}),
             ToolExecutionCapabilities::default(),
@@ -191,37 +191,37 @@ async fn degraded_shell_worker_uses_only_its_pregranted_workspace_acl() {
         .expect("pre-grant the AppContainer workspace ACL");
     assert!(grant.status.success(), "{}", String::from_utf8_lossy(&grant.stderr));
 
-    let identity = Arc::new(neurust::identity::Identity::anonymous());
+    let identity = Arc::new(neurust_core::identity::Identity::anonymous());
     let context = ToolContext {
         workspace_fs: None,
+        output_store: None,
         identity: identity.clone(),
         subagent: None,
         interaction: None,
         interrupt: None,
-        shell: None,
         session_id: "ses_windows_degraded_shell".into(),
         message_id: "msg_windows_degraded_shell".into(),
         call_id: "call_windows_degraded_shell".into(),
-        agent: neurust::agent::Agent::fallback(),
+        agent: neurust_core::agent::Agent::fallback(),
         cwd: workspace.clone(),
         workspace_root: workspace.clone(),
-        bus: neurust::bus::Bus::new(8),
+        bus: neurust_core::bus::Bus::new(8),
         permissions: None,
     };
     let executor = zij_engine::WindowsSandboxExecutor::new().with_worker_executable(executable);
-    let shell = neurust::config::ShellConfig::default();
+    let shell = neurust_shell::ShellConfig::default();
     let mut capabilities = ToolExecutionCapabilities::default();
     capabilities.sandbox_modes.insert(
         "shell".into(),
-        neurust::permission::SandboxSelection {
-            mode: neurust::permission::SandboxMode::Minimal,
+        neurust_core::permission::SandboxSelection {
+            mode: neurust_core::permission::SandboxMode::Minimal,
             acknowledged: true,
             ..Default::default()
         },
     );
     let output = executor
         .execute(
-            Arc::new(ShellTool::new(shell)),
+            zij_tools::tool::registration(Arc::new(ShellTool::new(shell))),
             &context,
             serde_json::json!({
                 "command": "Get-Content -Raw (Join-Path $env:NEURUST_WORKSPACE_ROOT '.env')",
