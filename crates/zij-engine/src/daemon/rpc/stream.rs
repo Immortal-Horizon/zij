@@ -74,7 +74,7 @@ where
         return Ok(());
     }
 
-    let mut replay_cursor = started.replay_cursor;
+    let mut replay_cursor = crate::run_service::ExecutionCursor::new(started.replay_cursor);
     let run_service = crate::run_service::RunService::new(&_runtime);
     loop {
         match run_service.observe_next(&session_id, &mut started.events, &mut replay_cursor).await?

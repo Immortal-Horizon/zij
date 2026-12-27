@@ -927,18 +927,28 @@ impl Runtime {
         Ok((action.to_owned(), resource))
     }
 
-    /// Reopens sessions whose execution was cut off by a crash or shutdown.
+    /// Lists interrupted execution candidates for host policy to resolve.
     ///
-    /// Run once per process before anything can start a turn. Recovery is
-    /// honest about its limits: it resolves the indeterminate state and reopens
-    /// the session, but it does not replay the interrupted model call, because
-    /// that request was never recorded.
+    /// This method does not start actors or replay prompts. The host must call
+    /// `resume_recovery` only for an undelivered candidate, or
+    /// `abandon_recovery` to close it while preserving uncertainty.
     ///
     /// # Errors
     ///
     /// Returns a message naming the problem if the store could not be read.
     pub async fn recover(&self) -> Result<Vec<Recovery>, String> {
         self.manager.recover_project(&self.project).await.map_err(|err| err.to_string())
+    }
+
+    /// Explicitly resumes a recovery candidate whose prompt was not delivered.
+    pub async fn resume_recovery(&self, recovery: &Recovery) -> Result<(), String> {
+        self.manager.resume_recovery(recovery).await.map_err(|error| error.to_string())
+    }
+
+    /// Explicitly abandons a recovery candidate, retaining uncertainty if its
+    /// prompt may already have produced external effects.
+    pub fn abandon_recovery(&self, recovery: &Recovery) -> Result<(), String> {
+        self.manager.abandon_recovery(recovery).map_err(|error| error.to_string())
     }
 
     /// Interrupts a session and stops its daemon-owned background shell jobs.

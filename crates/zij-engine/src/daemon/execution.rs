@@ -233,7 +233,7 @@ pub(super) async fn execute_claimed_task(
         Err(error) => return fail(format!("cannot enqueue task prompt: {error}")),
     };
     let mut events = admission.events;
-    let mut replay_cursor = admission.replay_cursor;
+    let mut replay_cursor = crate::run_service::ExecutionCursor::new(admission.replay_cursor);
     loop {
         tokio::select! {
             biased;
@@ -252,6 +252,23 @@ pub(super) async fn execute_claimed_task(
                         if is_terminal_execution_event(&event.kind) =>
                     {
                         return Some(task_terminal_result(&event.kind, &event.data));
+                    }
+                    Ok(crate::run_service::ExecutionObservation::Live(event))
+                        if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_PERSISTENCE_FAILED =>
+                    {
+                        let error = event
+                            .data
+                            .get("error")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("unknown persistence error");
+                        let state = if event.data.get("event_kind").and_then(serde_json::Value::as_str)
+                            == Some(neurust_core::bus::kind::SESSION_EXECUTION_STARTED)
+                        {
+                            RunState::Failed
+                        } else {
+                            RunState::OutcomeUnknown
+                        };
+                        return Some((state, Some(format!("execution lifecycle persistence failed: {error}"))));
                     }
                     Ok(crate::run_service::ExecutionObservation::Live(_)
                         | crate::run_service::ExecutionObservation::Pending) => {}
@@ -337,16 +354,11 @@ fn is_terminal_execution_event(kind: &str) -> bool {
     )
 }
 
-pub(super) fn recovered_task_outcome(kind: &str) -> neurust_store::scheduled_tasks::RunState {
-    use neurust_store::scheduled_tasks::RunState;
-
-    match kind {
-        neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED => RunState::Succeeded,
-        neurust_core::bus::kind::SESSION_EXECUTION_FAILED => RunState::Failed,
-        // An interrupted execution may already have produced external effects.
-        // Replaying its prompt would turn an uncertain outcome into a duplicate.
-        _ => RunState::OutcomeUnknown,
-    }
+pub(super) fn recovered_task_outcome(
+    kind: &str,
+    data: &serde_json::Value,
+) -> neurust_store::scheduled_tasks::RunState {
+    task_terminal_result(kind, data).0
 }
 
 pub(super) fn task_terminal_result(
@@ -358,6 +370,11 @@ pub(super) fn task_terminal_result(
     let error = data.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
     match kind {
         neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED => (RunState::Succeeded, None),
+        neurust_core::bus::kind::SESSION_EXECUTION_FAILED
+            if data.get("outcome").and_then(serde_json::Value::as_str) == Some("unknown") =>
+        {
+            (RunState::OutcomeUnknown, error)
+        }
         neurust_core::bus::kind::SESSION_EXECUTION_FAILED => (RunState::Failed, error),
         _ => (
             RunState::OutcomeUnknown,
@@ -386,31 +403,45 @@ fn recovered_delivered_task_outcome(
     events: &[neurust_core::log::Event],
     delivered_at: i64,
 ) -> Option<(neurust_store::scheduled_tasks::RunState, Option<String>)> {
-    let event = events.iter().rev().find(|event| {
+    let started = events.iter().find(|event| {
         // Both timestamps have millisecond precision. Equality cannot prove
-        // that a terminal event belongs to this inbox item, so leave that edge
-        // case uncertain rather than attributing an older occurrence's result.
-        event.created_at > delivered_at && is_terminal_execution_event(&event.kind)
+        // which prompt owned the start, so leave that edge case uncertain.
+        event.created_at > delivered_at
+            && event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
     })?;
-    let outcome = recovered_task_outcome(&event.kind);
-    let error = serde_json::from_str::<serde_json::Value>(&event.payload)
-        .ok()
-        .and_then(|data| data.get("error").and_then(serde_json::Value::as_str).map(str::to_owned));
+    let execution_id = started.seq;
+    let event = events.iter().find(|event| {
+        if event.seq <= execution_id || !is_terminal_execution_event(&event.kind) {
+            return false;
+        }
+        serde_json::from_str::<serde_json::Value>(&event.payload)
+            .ok()
+            .and_then(|data| data.get("execution_id").and_then(serde_json::Value::as_i64))
+            == Some(execution_id)
+    })?;
+    let data = serde_json::from_str::<serde_json::Value>(&event.payload).ok()?;
+    let outcome = recovered_task_outcome(&event.kind, &data);
+    let error = data.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
     Some((outcome, error))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{recovered_delivered_task_outcome, task_lease_loss_outcome};
+    use super::{recovered_delivered_task_outcome, task_lease_loss_outcome, task_terminal_result};
     use neurust_store::scheduled_tasks::{Definition, Run, RunState};
 
-    fn terminal(seq: i64, created_at: i64, kind: &str) -> neurust_core::log::Event {
+    fn event(
+        seq: i64,
+        created_at: i64,
+        kind: &str,
+        data: serde_json::Value,
+    ) -> neurust_core::log::Event {
         neurust_core::log::Event {
             id: format!("event-{seq}"),
             aggregate_id: "session-stable".to_owned(),
             seq,
             kind: kind.to_owned(),
-            payload: "{}".to_owned(),
+            payload: data.to_string(),
             created_at,
         }
     }
@@ -418,8 +449,30 @@ mod tests {
     #[test]
     fn recovery_ignores_a_previous_occurrence_terminal_on_a_stable_session() {
         let events = [
-            terminal(1, 900, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED),
-            terminal(2, 1_100, neurust_core::bus::kind::SESSION_EXECUTION_FAILED),
+            event(
+                1,
+                900,
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                serde_json::json!({}),
+            ),
+            event(
+                2,
+                950,
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                serde_json::json!({"execution_id": 1}),
+            ),
+            event(
+                3,
+                1_100,
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                serde_json::json!({}),
+            ),
+            event(
+                4,
+                1_200,
+                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                serde_json::json!({"execution_id": 3, "outcome": "failed"}),
+            ),
         ];
 
         let (outcome, _) = recovered_delivered_task_outcome(&events, 1_000).expect("matching run");
@@ -429,16 +482,56 @@ mod tests {
 
     #[test]
     fn recovery_does_not_infer_success_from_a_terminal_before_delivery() {
-        let events = [terminal(1, 900, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED)];
+        let events = [
+            event(
+                1,
+                900,
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                serde_json::json!({}),
+            ),
+            event(
+                2,
+                950,
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                serde_json::json!({"execution_id": 1}),
+            ),
+        ];
 
         assert!(recovered_delivered_task_outcome(&events, 1_000).is_none());
     }
 
     #[test]
     fn recovery_treats_same_millisecond_terminal_as_uncertain() {
-        let events = [terminal(1, 1_000, neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED)];
+        let events = [
+            event(
+                1,
+                1_000,
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                serde_json::json!({}),
+            ),
+            event(
+                2,
+                1_100,
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                serde_json::json!({"execution_id": 1}),
+            ),
+        ];
 
         assert!(recovered_delivered_task_outcome(&events, 1_000).is_none());
+    }
+
+    #[test]
+    fn unknown_terminal_payload_stays_outcome_unknown_for_scheduled_runs() {
+        let (state, error) = task_terminal_result(
+            neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+            &serde_json::json!({
+                "execution_id": 9,
+                "outcome": "unknown",
+                "error": "terminal append failed",
+            }),
+        );
+        assert_eq!(state, RunState::OutcomeUnknown);
+        assert_eq!(error.as_deref(), Some("terminal append failed"));
     }
 
     #[test]

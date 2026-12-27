@@ -1312,16 +1312,24 @@ async fn awaiting_idle_blocks_for_the_turn_then_resolves() {
     assert!(!manager.is_running(&session.id));
 }
 
-/// A process that died mid-turn leaves a claim behind. Recovery must find it,
-/// reopen the session, and discharge the claim.
+/// A process that died mid-turn leaves a candidate. The host must explicitly
+/// decide whether to resume or abandon it.
 #[tokio::test]
-async fn an_interrupted_session_is_reopened() {
+async fn recovery_returns_a_candidate_until_the_host_resumes_it() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(|_, _| (200, stream_with_text("hi"))).await;
     let db = dir.path().join("zij.db");
     let (manager, bus, store) = durable_manager(config_for(&server.url), &db, dir.path());
 
     let session = manager.create(CreateOptions::default()).await.unwrap();
+    manager
+        .admit(
+            &session.id,
+            &neurust_core::session::PromptInput::new("resume this undelivered prompt"),
+            neurust_core::log::Delivery::Steer,
+        )
+        .unwrap()
+        .expect("pending input is durably admitted before the simulated crash");
     // Exactly what a crash mid-turn leaves: the execution opened, nothing
     // closed it.
     bus.publish(neurust_core::bus::kind::SESSION_EXECUTION_STARTED, Some(&session.id), json!({}));
@@ -1329,16 +1337,19 @@ async fn an_interrupted_session_is_reopened() {
 
     let recovered = manager.recover().await.unwrap();
     assert_eq!(recovered.len(), 1);
-    assert!(recovered[0].resumed, "a single interruption is recoverable");
+    assert!(!recovered[0].may_have_run_work);
     assert!(
-        recovered[0].reason.contains("not replayed"),
-        "recovery must not claim to have redone the interrupted call: {}",
+        recovered[0].reason.contains("explicitly resume"),
+        "recovery must return ownership to the host: {}",
         recovered[0].reason
     );
     assert!(
-        !store.has_execution_claim(&session.id).unwrap(),
-        "recovery must discharge the claim, or every later startup re-recovers it"
+        store.has_execution_claim(&session.id).unwrap(),
+        "the candidate remains discoverable until host handoff"
     );
+    assert_eq!(manager.recover().await.unwrap().len(), 1);
+    manager.resume_recovery(&recovered[0]).await.unwrap();
+    manager.await_idle(&session.id).await.unwrap();
     assert_eq!(
         store
             .count_events_of_kind(&session.id, neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED)
@@ -1347,10 +1358,10 @@ async fn an_interrupted_session_is_reopened() {
     );
 }
 
-/// A session that dies mid-turn every time it is touched must eventually be
-/// given up on, or it is reopened forever — one doomed execution per startup.
+/// Recovery inspection does not consume the candidate; the host explicitly
+/// abandons it after deciding not to resume.
 #[tokio::test]
-async fn recovery_eventually_gives_up_on_a_poisoned_session() {
+async fn recovery_candidate_remains_until_explicit_abandonment() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(|_, _| (200, stream_with_text("hi"))).await;
     let db = dir.path().join("zij.db");
@@ -1358,26 +1369,21 @@ async fn recovery_eventually_gives_up_on_a_poisoned_session() {
 
     let session = manager.create(CreateOptions::default()).await.unwrap();
     let kind = neurust_core::bus::kind::SESSION_EXECUTION_STARTED;
-    let recovered_kind = neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED;
-
-    for _ in 0..neurust_core::session::MAX_RECOVERIES {
-        bus.publish(kind, Some(&session.id), json!({}));
-        let outcome = manager.recover().await.unwrap();
-        assert!(outcome[0].resumed);
-    }
-
-    // One more interruption, and recovery has spent its budget.
     bus.publish(kind, Some(&session.id), json!({}));
     let outcome = manager.recover().await.unwrap();
-    assert!(!outcome[0].resumed, "recovery must stop after its bound");
+    assert_eq!(manager.recover().await.unwrap()[0].execution_id, outcome[0].execution_id);
+    assert!(!outcome[0].may_have_run_work);
+    manager.abandon_recovery(&outcome[0]).unwrap();
     assert!(
         !store.has_execution_claim(&session.id).unwrap(),
-        "a session given up on must not stay wedged with a claim"
+        "explicit abandonment releases the claim"
     );
     assert_eq!(
-        store.count_events_of_kind(&session.id, recovered_kind).unwrap(),
-        neurust_core::session::MAX_RECOVERIES,
-        "recovery must not keep reopening it"
+        store
+            .count_events_of_kind(&session.id, neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED)
+            .unwrap(),
+        0,
+        "inspection does not report a resumed execution"
     );
     // The decision is on the record, not just in memory.
     assert_eq!(

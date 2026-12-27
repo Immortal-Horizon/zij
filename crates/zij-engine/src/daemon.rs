@@ -1251,15 +1251,31 @@ mod tests {
         use neurust_store::scheduled_tasks::RunState;
 
         assert_eq!(
-            recovered_task_outcome(neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED),
+            recovered_task_outcome(
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                &serde_json::json!({}),
+            ),
             RunState::Succeeded,
         );
         assert_eq!(
-            recovered_task_outcome(neurust_core::bus::kind::SESSION_EXECUTION_FAILED),
+            recovered_task_outcome(
+                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                &serde_json::json!({"outcome": "failed"}),
+            ),
             RunState::Failed,
         );
         assert_eq!(
-            recovered_task_outcome(neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED),
+            recovered_task_outcome(
+                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                &serde_json::json!({"outcome": "unknown"}),
+            ),
+            RunState::OutcomeUnknown,
+        );
+        assert_eq!(
+            recovered_task_outcome(
+                neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED,
+                &serde_json::json!({}),
+            ),
             RunState::OutcomeUnknown,
         );
         assert_eq!(
@@ -1298,7 +1314,9 @@ mod tests {
             .await
             .expect("session");
         let service = crate::run_service::RunService::new(&runtime);
-        let mut cursor = runtime.manager.replay_cursor(&session.id).expect("initial cursor");
+        let mut cursor = crate::run_service::ExecutionCursor::new(
+            runtime.manager.replay_cursor(&session.id).expect("initial cursor"),
+        );
         let mut live_events = service.subscribe();
         runtime.bus.publish(
             neurust_core::bus::kind::STEP_STARTED,
@@ -1315,10 +1333,18 @@ mod tests {
                 if event.kind == neurust_core::bus::kind::STEP_STARTED
         ));
 
+        let execution_id = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("execution start is durable");
         runtime.bus.publish(
             neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED,
             Some(&session.id),
-            serde_json::json!({"reason": "simulated lost broadcast"}),
+            serde_json::json!({"execution_id": execution_id, "cause": "user", "reason": "simulated lost broadcast"}),
         );
 
         // Attach after publication to model a lost broadcast. The observer
@@ -1338,8 +1364,40 @@ mod tests {
             panic!("terminal event must be recovered from the durable log");
         };
         assert_eq!(terminal.kind, neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED);
-        assert!(cursor > 0);
         assert_eq!(terminal.data["reason"], "simulated lost broadcast");
+
+        // A later durable success must never satisfy a cursor that is still
+        // waiting for an earlier execution whose terminal write was lost.
+        let mut unresolved = crate::run_service::ExecutionCursor::new(terminal.seq);
+        let first = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("first execution start");
+        let second = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("second execution start");
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                &session.id,
+                serde_json::json!({"execution_id": second, "outcome": "succeeded"}),
+            )
+            .expect("second execution terminal");
+        assert_ne!(first, second);
+        assert!(
+            service.poll_terminal(&session.id, &mut unresolved).unwrap().is_none(),
+            "later success must not be attributed to the unresolved first execution"
+        );
     }
 
     #[tokio::test]

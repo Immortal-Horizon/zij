@@ -47,6 +47,21 @@ pub struct DurableTerminal {
     pub data: serde_json::Value,
 }
 
+/// Durable replay position plus the execution start selected by this observer.
+/// A session can host several consecutive runs, so a cursor alone cannot tell
+/// which terminal event belongs to the admitted run.
+#[derive(Default)]
+pub struct ExecutionCursor {
+    sequence: i64,
+    execution_id: Option<i64>,
+}
+
+impl ExecutionCursor {
+    pub fn new(after: i64) -> Self {
+        Self { sequence: after, execution_id: None }
+    }
+}
+
 /// One step in observing an admitted run. Live events are notifications;
 /// terminal state recovered from the event log is marked separately so
 /// callers can distinguish replay from responsive delivery.
@@ -464,18 +479,33 @@ impl<'a> RunService<'a> {
     pub fn poll_terminal(
         &self,
         session_id: &str,
-        cursor: &mut i64,
+        cursor: &mut ExecutionCursor,
     ) -> Result<Option<DurableTerminal>, String> {
-        let page =
-            self.runtime.manager.replay(session_id, *cursor).map_err(|error| error.to_string())?;
+        let page = self
+            .runtime
+            .manager
+            .replay(session_id, cursor.sequence)
+            .map_err(|error| error.to_string())?;
         for event in page.events {
-            *cursor = (*cursor).max(event.seq);
+            cursor.sequence = cursor.sequence.max(event.seq);
+            if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
+                && cursor.execution_id.is_none()
+            {
+                cursor.execution_id = Some(event.seq);
+                continue;
+            }
             if is_terminal(&event.kind) {
                 let data = serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+                if data.get("execution_id").and_then(serde_json::Value::as_i64)
+                    != cursor.execution_id
+                    || cursor.execution_id.is_none()
+                {
+                    continue;
+                }
                 return Ok(Some(DurableTerminal { seq: event.seq, kind: event.kind, data }));
             }
         }
-        *cursor = (*cursor).max(page.cursor);
+        cursor.sequence = cursor.sequence.max(page.cursor);
         Ok(None)
     }
 
@@ -486,7 +516,7 @@ impl<'a> RunService<'a> {
         &self,
         session_id: &str,
         events: &mut tokio::sync::broadcast::Receiver<Event>,
-        cursor: &mut i64,
+        cursor: &mut ExecutionCursor,
     ) -> Result<ExecutionObservation, String> {
         const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -503,7 +533,28 @@ impl<'a> RunService<'a> {
                     });
                 }
                 if let Some(seq) = event.seq {
-                    *cursor = (*cursor).max(seq);
+                    cursor.sequence = cursor.sequence.max(seq);
+                    if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
+                        && cursor.execution_id.is_none()
+                    {
+                        cursor.execution_id = Some(seq);
+                    }
+                }
+                if is_terminal(&event.kind)
+                    && (cursor.execution_id.is_none()
+                        || event.data.get("execution_id").and_then(serde_json::Value::as_i64)
+                            != cursor.execution_id)
+                {
+                    return Ok(ExecutionObservation::Pending);
+                }
+                if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_PERSISTENCE_FAILED
+                    && event
+                        .data
+                        .get("execution_id")
+                        .and_then(serde_json::Value::as_i64)
+                        .is_some_and(|execution_id| Some(execution_id) != cursor.execution_id)
+                {
+                    return Ok(ExecutionObservation::Pending);
                 }
                 Ok(ExecutionObservation::Live(event))
             }

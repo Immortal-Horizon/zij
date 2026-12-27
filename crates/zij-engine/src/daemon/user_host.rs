@@ -764,11 +764,24 @@ impl UserHost {
                 self.restore_task_tool_policies(&runtime).await?;
                 let recoveries = runtime.recover().await?;
                 for recovery in recoveries {
+                    let action = if recovery.may_have_run_work || recovery.pending_inputs == 0 {
+                        runtime.abandon_recovery(&recovery)?;
+                        if recovery.may_have_run_work {
+                            "abandoned as outcome unknown"
+                        } else {
+                            "abandoned before delivery because no input remained"
+                        }
+                    } else {
+                        runtime.resume_recovery(&recovery).await?;
+                        "resumed after confirming no prompt was delivered"
+                    };
                     tracing::info!(
                         target: "zij::daemon",
                         session = %recovery.session,
-                        resumed = recovery.resumed,
-                        "recovered interrupted workspace session"
+                        execution_id = recovery.execution_id,
+                        may_have_run_work = recovery.may_have_run_work,
+                        action,
+                        "handled interrupted workspace session"
                     );
                 }
                 Ok::<Arc<crate::runtime::Runtime>, String>(Arc::new(runtime))
