@@ -71,6 +71,8 @@ pub enum Row {
         diff_after: Option<String>,
         /// Every file captured in a multi-file tool result.
         review_changes: Vec<ReviewChange>,
+        /// Recorded model input after conservative display redaction.
+        input: Option<String>,
     },
     /// What one model call cost, in tokens, money and time.
     ///
@@ -88,6 +90,47 @@ pub enum Row {
     Notice {
         text: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProjectedRowKey {
+    User(String),
+    Assistant(String),
+    Reasoning(String),
+    Tool(String),
+    Step(String),
+    Notice(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RestoredSelectionMode {
+    Picking,
+    Reader { scroll: usize, input: bool },
+    Menu { action: Option<MessageAction> },
+}
+
+#[derive(Clone, Debug)]
+struct TranscriptSelectionSnapshot {
+    index: usize,
+    key: ProjectedRowKey,
+    mode: RestoredSelectionMode,
+}
+
+fn projected_row_key(row: &Row) -> ProjectedRowKey {
+    match row {
+        Row::User { id, text } => {
+            ProjectedRowKey::User(if id.is_empty() { text.clone() } else { id.clone() })
+        }
+        Row::Assistant { id, text } => {
+            ProjectedRowKey::Assistant(if id.is_empty() { text.clone() } else { id.clone() })
+        }
+        Row::Reasoning { id, text, .. } => {
+            ProjectedRowKey::Reasoning(if id.is_empty() { text.clone() } else { id.clone() })
+        }
+        Row::Tool { id, .. } => ProjectedRowKey::Tool(id.clone()),
+        Row::Step { text, .. } => ProjectedRowKey::Step(text.clone()),
+        Row::Notice { text } => ProjectedRowKey::Notice(text.clone()),
+    }
 }
 
 fn latest_assistant_text(rows: &[Row]) -> Option<&str> {
@@ -543,6 +586,7 @@ fn review_rows_from_transcript(value: &serde_json::Value) -> Result<Vec<Row>, St
                         diff_before: None,
                         diff_after: None,
                         review_changes: tool_review_changes(part.tool_metadata.as_ref()),
+                        input: part.tool_input.as_deref().map(redact_tool_input),
                     });
                 }
             }
@@ -789,6 +833,7 @@ mod review_tests {
                 before_bom: false,
                 after_bom: false,
             }],
+            input: None,
         }
     }
 
@@ -1101,12 +1146,267 @@ mod copy_response_tests {
                 diff_before: None,
                 diff_after: None,
                 review_changes: Vec::new(),
+                input: None,
             },
             Row::Assistant { id: "a2".into(), text: "  ".into() },
             Row::Assistant { id: "a3".into(), text: "latest".into() },
         ];
 
         assert_eq!(latest_assistant_text(&rows), Some("latest"));
+    }
+}
+
+#[cfg(test)]
+mod redesign_state_tests {
+    use super::{App, MessageAction, Mode, Row};
+
+    fn app() -> App {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        App::from_parts(
+            runtime.handle().clone(),
+            crate::settings::Settings::default(),
+            Vec::new(),
+            None,
+            false,
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[test]
+    fn composer_selection_replaces_and_deletes_on_utf8_boundaries() {
+        let mut app = app();
+        app.composer = "a界bc".into();
+        app.composer_cursor = app.composer.len();
+        app.composer_select_left();
+        assert_eq!(app.composer_selection(), Some((app.composer.len() - 1, app.composer.len())));
+        app.insert_composer("!");
+        assert_eq!(app.composer, "a界b!");
+        app.composer_select_all();
+        app.composer_backspace();
+        assert!(app.composer.is_empty());
+        assert_eq!(app.composer_cursor, 0);
+    }
+
+    #[test]
+    fn drafts_keep_caret_and_selection_per_session() {
+        let mut app = app();
+        app.session_id = Some("one".into());
+        app.composer = "draft text".into();
+        app.composer_cursor = 5;
+        app.composer_select_right();
+        app.save_current_draft();
+
+        app.session_id = Some("two".into());
+        app.composer.clear();
+        app.composer_selection_anchor = None;
+        app.restore_draft(Some("one".into()));
+        assert_eq!(app.composer, "draft text");
+        assert_eq!(app.composer_cursor, 6);
+        assert_eq!(app.composer_selection(), Some((5, 6)));
+    }
+
+    #[test]
+    fn history_selection_position_survives_leaving_and_reentering_pick_mode() {
+        let mut app = app();
+        app.session_id = Some("session".into());
+        let rows = vec![
+            Row::User { id: "u1".into(), text: "first".into() },
+            Row::Tool {
+                id: "t1".into(),
+                name: "read".into(),
+                status: "completed".into(),
+                detail: "input".into(),
+                failed: false,
+                diff: None,
+                diff_path: None,
+                diff_before: None,
+                diff_after: None,
+                review_changes: Vec::new(),
+                input: None,
+            },
+            Row::Assistant { id: "a1".into(), text: "last".into() },
+        ];
+        for row in rows {
+            app.push_row(row);
+        }
+        assert_eq!(app.row_identities.len(), app.rows.len());
+        app.begin_pick().unwrap();
+        assert_eq!(app.pick_at(), Some(2));
+        app.move_pick(-1);
+        assert_eq!(app.pick_at(), Some(1));
+        app.move_pick(-2);
+        assert_eq!(app.pick_at(), Some(0));
+        app.cancel_pick();
+        app.begin_pick().unwrap();
+        assert_eq!(app.pick_at(), Some(0));
+        assert!(matches!(app.mode, Mode::Picking { .. }));
+    }
+
+    #[test]
+    fn recorded_file_and_shell_actions_match_the_shared_menu() {
+        let mut app = app();
+        app.push_row(Row::Tool {
+            id: "read-1".into(),
+            name: "read".into(),
+            status: "completed".into(),
+            detail: "file contents".into(),
+            failed: false,
+            diff: None,
+            diff_path: Some("src/lib.rs".into()),
+            diff_before: None,
+            diff_after: None,
+            review_changes: Vec::new(),
+            input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+        });
+        app.begin_pick().unwrap();
+        let read_actions = app.selected_actions();
+        assert!(read_actions.contains(&MessageAction::ViewInput));
+        assert!(read_actions.contains(&MessageAction::AddFileReference));
+        assert!(!read_actions.contains(&MessageAction::ViewDiff));
+        assert_eq!(MessageAction::AddFileReference.entry().2, Some('p'));
+        app.open_menu().unwrap();
+        assert_eq!(app.menu().unwrap().actions(), read_actions);
+        app.close_menu();
+
+        app.clear_rows();
+        assert!(app.row_identities.is_empty());
+        app.push_row(Row::Tool {
+            id: "shell-1".into(),
+            name: "shell".into(),
+            status: "failed".into(),
+            detail: "exit code 1".into(),
+            failed: true,
+            diff: None,
+            diff_path: None,
+            diff_before: None,
+            diff_after: None,
+            review_changes: Vec::new(),
+            input: Some(r#"{"command":"cargo test"}"#.into()),
+        });
+        app.begin_pick().unwrap();
+        let shell_actions = app.selected_actions();
+        assert!(shell_actions.contains(&MessageAction::ViewInput));
+        assert!(shell_actions.contains(&MessageAction::CopyCommand));
+        assert!(!shell_actions.contains(&MessageAction::AddFileReference));
+        assert_eq!(MessageAction::CopyCommand.entry().2, Some('p'));
+        app.open_menu().unwrap();
+        assert_eq!(app.menu().unwrap().actions(), shell_actions);
+    }
+
+    #[test]
+    fn live_tool_duration_is_measured_and_cleared_with_its_projection() {
+        let mut app = app();
+        app.tool_started_at.insert(
+            "tool:read-1".into(),
+            std::time::Instant::now() - std::time::Duration::from_millis(125),
+        );
+        app.upsert_tool_public("read-1", "read", "completed", "contents", false, None);
+        assert!(app.tool_duration_ms("tool:read-1").is_some_and(|duration| duration >= 100));
+        app.clear_rows();
+        assert_eq!(app.tool_duration_ms("tool:read-1"), None);
+    }
+
+    #[test]
+    fn closing_the_reader_restores_the_same_selected_item() {
+        let mut app = app();
+        app.push_row(Row::User { id: "user-1".into(), text: "prompt".into() });
+        app.push_row(Row::Assistant { id: "assistant-1".into(), text: "answer".into() });
+        app.begin_pick().unwrap();
+        app.move_pick(-1);
+        let selected_identity = app.picked_identity().unwrap();
+        app.inspect_picked();
+        assert!(matches!(app.mode, Mode::Reader { .. }));
+        app.close_reader();
+        assert!(matches!(app.mode, Mode::Picking { .. }));
+        assert_eq!(app.picked_identity(), Some(selected_identity));
+    }
+
+    #[test]
+    fn transcript_reload_keeps_the_selected_durable_item_and_falls_back_after_removal() {
+        let mut app = app();
+        app.session_id = Some("session".into());
+        app.push_row(Row::User { id: "user-1".into(), text: "prompt".into() });
+        app.push_row(Row::Tool {
+            id: "tool:read-1".into(),
+            name: "read".into(),
+            status: "completed".into(),
+            detail: "source".into(),
+            failed: false,
+            diff: None,
+            diff_path: Some("src/lib.rs".into()),
+            diff_before: None,
+            diff_after: None,
+            review_changes: Vec::new(),
+            input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+        });
+        app.push_row(Row::Assistant { id: "assistant-1".into(), text: "done".into() });
+        app.begin_pick().unwrap();
+        app.move_pick(-1);
+        let snapshot = app.selection_snapshot_for_reload().unwrap();
+
+        app.clear_rows();
+        app.push_row(Row::Notice { text: "late event".into() });
+        app.push_row(Row::User { id: "user-1".into(), text: "prompt".into() });
+        app.push_row(Row::Tool {
+            id: "tool:read-1".into(),
+            name: "read".into(),
+            status: "completed".into(),
+            detail: "source plus the late result".into(),
+            failed: false,
+            diff: None,
+            diff_path: Some("src/lib.rs".into()),
+            diff_before: None,
+            diff_after: None,
+            review_changes: Vec::new(),
+            input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+        });
+        app.push_row(Row::Assistant { id: "assistant-1".into(), text: "done".into() });
+        app.restore_selection_after_reload(Some(snapshot));
+        assert_eq!(app.pick_at(), Some(2), "selection followed the tool identity across insertion");
+
+        let snapshot = app.selection_snapshot_for_reload().unwrap();
+        app.clear_rows();
+        app.push_row(Row::User { id: "user-1".into(), text: "prompt".into() });
+        app.push_row(Row::Assistant { id: "assistant-1".into(), text: "done".into() });
+        app.restore_selection_after_reload(Some(snapshot));
+        assert_eq!(app.pick_at(), Some(1), "a removed item falls back to the nearest survivor");
+    }
+
+    #[test]
+    fn transcript_reload_keeps_the_reader_open_when_its_item_survives() {
+        let mut app = app();
+        app.push_row(Row::User { id: "user-1".into(), text: "prompt".into() });
+        app.push_row(Row::Assistant { id: "assistant-1".into(), text: "long answer".into() });
+        app.begin_pick().unwrap();
+        app.inspect_picked();
+        app.reader_scroll(7);
+        let snapshot = app.selection_snapshot_for_reload().unwrap();
+        app.clear_rows();
+        app.push_row(Row::Notice { text: "late event".into() });
+        app.push_row(Row::User { id: "user-1".into(), text: "prompt".into() });
+        app.push_row(Row::Assistant { id: "assistant-1".into(), text: "long answer".into() });
+        app.restore_selection_after_reload(Some(snapshot));
+        assert!(matches!(app.mode, Mode::Reader { scroll: 7, .. }));
+        assert_eq!(app.reader_content().unwrap().1, "long answer");
+    }
+
+    #[test]
+    fn clicks_in_transcript_whitespace_choose_the_nearest_item() {
+        let mut app = app();
+        app.session_id = Some("session".into());
+        let rows = vec![
+            Row::User { id: "u1".into(), text: "first".into() },
+            Row::Assistant { id: "a1".into(), text: "second".into() },
+        ];
+        for row in rows {
+            app.push_row(row);
+        }
+        app.transcript_area = ratatui::layout::Rect::new(0, 0, 40, 10);
+        app.transcript_row_offsets = vec![(0, 2), (4, 6)];
+        app.scroll = 0;
+        assert!(app.click_transcript(10, 2));
+        assert_eq!(app.pick_at(), Some(0));
     }
 }
 
@@ -1134,12 +1434,16 @@ mod copy_response_tests {
 /// on `App` and are checked above the mode.
 #[derive(Clone, Debug, Default)]
 pub enum Mode {
+    /// The project landing page and prompt composer.
+    Home,
     /// Nothing but the transcript.
     #[default]
     Transcript,
-    /// `Esc` entered message-picking: arrows move between messages, `Enter`
-    /// opens the fork/revert menu.
-    Picking { at: usize },
+    /// `Esc` entered history selection: arrows move through every displayed row,
+    /// while `Enter` opens the selected row's recorded-content actions.
+    Picking { at: usize, identity: u64 },
+    /// Recorded content from the selected transcript item.
+    Reader { row_identity: u64, scroll: usize, input: bool },
     /// The session switcher.
     Sessions,
     /// The skill picker.
@@ -1164,6 +1468,8 @@ pub enum Mode {
     Review(Box<ReviewOverlay>),
     /// The command palette.
     Palette,
+    /// Keyboard and interaction guide.
+    Help,
     /// Interactive configuration editor.
     Settings,
     /// Layered prompt editor with immutable administrator and host inspection.
@@ -1214,8 +1520,10 @@ impl Mode {
     #[must_use]
     pub fn kind(&self) -> ModeKind {
         match self {
+            Mode::Home => ModeKind::Home,
             Mode::Transcript => ModeKind::Transcript,
             Mode::Picking { .. } => ModeKind::Picking,
+            Mode::Reader { .. } => ModeKind::Reader,
             Mode::Sessions => ModeKind::Sessions,
             Mode::Skills => ModeKind::Skills,
             Mode::Files => ModeKind::Files,
@@ -1226,6 +1534,7 @@ impl Mode {
             Mode::Diff(_) => ModeKind::Diff,
             Mode::Review(_) => ModeKind::Review,
             Mode::Palette => ModeKind::Palette,
+            Mode::Help => ModeKind::Help,
             Mode::Settings => ModeKind::Settings,
             Mode::Prompts => ModeKind::Prompts,
             Mode::ProviderSetup => ModeKind::ProviderSetup,
@@ -1246,8 +1555,10 @@ impl Mode {
 /// having to build one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeKind {
+    Home,
     Transcript,
     Picking,
+    Reader,
     Sessions,
     Skills,
     Files,
@@ -1258,6 +1569,7 @@ pub enum ModeKind {
     Diff,
     Review,
     Palette,
+    Help,
     Settings,
     Prompts,
     ProviderSetup,
@@ -1271,9 +1583,11 @@ impl ModeKind {
     /// [`Mode::kind`], because `kind()` is a hand-written mirror of the enum and
     /// a variant added to one and forgotten in the other would become a mode
     /// that cannot be recognised — and so can never be closed.
-    pub const ALL: [ModeKind; 18] = [
+    pub const ALL: [ModeKind; 21] = [
+        ModeKind::Home,
         ModeKind::Transcript,
         ModeKind::Picking,
+        ModeKind::Reader,
         ModeKind::Sessions,
         ModeKind::Skills,
         ModeKind::Files,
@@ -1284,6 +1598,7 @@ impl ModeKind {
         ModeKind::Diff,
         ModeKind::Review,
         ModeKind::Palette,
+        ModeKind::Help,
         ModeKind::Settings,
         ModeKind::Prompts,
         ModeKind::ProviderSetup,
@@ -1295,8 +1610,10 @@ impl ModeKind {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
+            ModeKind::Home => "home",
             ModeKind::Transcript => "transcript",
             ModeKind::Picking => "picking",
+            ModeKind::Reader => "reader",
             ModeKind::Sessions => "sessions",
             ModeKind::Skills => "skills",
             ModeKind::Files => "files",
@@ -1307,6 +1624,7 @@ impl ModeKind {
             ModeKind::Diff => "diff",
             ModeKind::Review => "review",
             ModeKind::Palette => "palette",
+            ModeKind::Help => "help",
             ModeKind::Settings => "settings",
             ModeKind::Prompts => "prompts",
             ModeKind::ProviderSetup => "provider-setup",
@@ -1325,7 +1643,15 @@ impl ModeKind {
     /// which overlays take the whole window.
     #[must_use]
     pub fn is_full_screen(self) -> bool {
-        matches!(self, ModeKind::Output | ModeKind::Diff | ModeKind::Review | ModeKind::Prompts)
+        matches!(
+            self,
+            ModeKind::Reader
+                | ModeKind::Output
+                | ModeKind::Diff
+                | ModeKind::Review
+                | ModeKind::Prompts
+                | ModeKind::Help
+        )
     }
 
     /// Whether keys go to the composer.
@@ -1336,7 +1662,7 @@ impl ModeKind {
     /// decision, and none of them is "type a character behind me".
     #[must_use]
     pub fn types_into_composer(self) -> bool {
-        matches!(self, ModeKind::Transcript)
+        matches!(self, ModeKind::Home | ModeKind::Transcript)
     }
 }
 
@@ -1348,6 +1674,8 @@ pub struct App {
     /// Held on the app rather than re-read from config per frame, so transcript
     /// visibility and the default reasoning expansion state stay consistent.
     pub settings: crate::settings::Settings,
+    /// Configured default model, cached at attach time for the Home editor.
+    pub configured_model: Option<String>,
     /// Sessions available for switching, newest first.
     pub sessions: Vec<zij_client::protocol::SessionSummary>,
     pub session_index: usize,
@@ -1359,6 +1687,14 @@ pub struct App {
     /// Cached undo availability for the open transcript, refreshed on load.
     can_undo: bool,
     pub rows: Vec<Row>,
+    /// Stable for the lifetime of each projected row, including rows without
+    /// durable message or tool identifiers.
+    row_identities: Vec<u64>,
+    next_row_identity: u64,
+    tool_started_at: HashMap<String, std::time::Instant>,
+    tool_durations: HashMap<String, u64>,
+    pub history_search: String,
+    pub history_search_active: bool,
     /// When each row arrived, parallel to `rows`.
     ///
     /// A parallel vector is a thing that can drift, and the whole reason this
@@ -1374,6 +1710,10 @@ pub struct App {
     /// the row, and a `HashMap` would need its own cleanup for the same fact.
     arrived: Vec<std::time::Instant>,
     pub composer: String,
+    /// Drafts remain attached to their session as the user switches views.
+    drafts: HashMap<Option<String>, ComposerDraft>,
+    /// The last history row selected in each session, retained across view changes.
+    pick_positions: HashMap<String, usize>,
     /// Voice interaction state for this attached TUI.
     pub voice: zij_voice::VoiceState,
     voice_capture: Option<zij_audio::AudioCapture>,
@@ -1391,6 +1731,8 @@ pub struct App {
     vad_worker_started: bool,
     /// Byte offset of the composer caret; kept on a UTF-8 boundary.
     pub composer_cursor: usize,
+    /// Anchor of the active composer selection, if Shift+arrow or Ctrl+A created one.
+    composer_selection_anchor: Option<usize>,
     pub prompt_history: Vec<String>,
     pub prompt_history_index: Option<usize>,
     pub attachments: Vec<Attachment>,
@@ -1514,6 +1856,8 @@ pub struct App {
     /// Total wrapped transcript height and each row's line range, from last render.
     pub transcript_height: usize,
     pub transcript_row_offsets: Vec<(usize, usize)>,
+    pub transcript_area: ratatui::layout::Rect,
+    last_item_click: Option<(u64, std::time::Instant)>,
     /// Whether new output should keep the view pinned to the newest line.
     pub follow_bottom: bool,
     /// Text received for the in-flight assistant message.
@@ -1526,6 +1870,14 @@ pub struct App {
     /// window, so what is on screen is what the user has watched happen. The
     /// session row holds the lifetime figure.
     pub spent: Spent,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ComposerDraft {
+    text: String,
+    cursor: usize,
+    selection_anchor: Option<usize>,
+    attachments: Vec<Attachment>,
 }
 
 pub struct VoiceTranscriptionResult {
@@ -2110,6 +2462,72 @@ fn number(value: &serde_json::Value, key: &str) -> u64 {
     value.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0)
 }
 
+fn redact_tool_input(raw: &str) -> String {
+    const LIMIT: usize = 8_192;
+    let prefix = raw.chars().take(LIMIT + 1).collect::<Vec<_>>();
+    let was_truncated = prefix.len() > LIMIT;
+    let bounded = prefix.iter().take(LIMIT).collect::<String>();
+    let mut value = serde_json::from_str::<serde_json::Value>(&bounded)
+        .unwrap_or(serde_json::Value::String(bounded));
+    redact_input_value(&mut value);
+    let mut rendered =
+        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "[input unavailable]".into());
+    rendered = redact_credential_patterns(&rendered);
+    if was_truncated {
+        rendered.push_str("\n… input truncated for display");
+    }
+    rendered
+}
+
+fn redact_input_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, value) in object {
+                let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
+                let sensitive = [
+                    "password",
+                    "passwd",
+                    "secret",
+                    "token",
+                    "apikey",
+                    "authorization",
+                    "cookie",
+                    "credential",
+                    "privatekey",
+                ]
+                .iter()
+                .any(|part| normalized.contains(part));
+                if sensitive {
+                    *value = serde_json::Value::String("[REDACTED]".into());
+                } else {
+                    redact_input_value(value);
+                }
+            }
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(redact_input_value),
+        serde_json::Value::String(text) => *text = redact_credential_patterns(text),
+        _ => {}
+    }
+}
+
+fn redact_credential_patterns(text: &str) -> String {
+    use regex::Regex;
+    static AUTH: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static ASSIGNMENT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static URL: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let auth = AUTH.get_or_init(|| {
+        Regex::new(r#"(?i)(authorization\s*[:=]\s*(?:bearer|basic)\s+)[^\s,;"']+"#)
+            .expect("constant credential pattern")
+    });
+    let assignment = ASSIGNMENT.get_or_init(|| Regex::new(r#"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&]+)"#).expect("constant credential pattern"));
+    let url = URL.get_or_init(|| {
+        Regex::new(r"(?i)(https?://)[^/@\s]+:[^/@\s]+@").expect("constant credential pattern")
+    });
+    let redacted = auth.replace_all(text, "$1[REDACTED]");
+    let redacted = assignment.replace_all(&redacted, "$1[REDACTED]");
+    url.replace_all(&redacted, "$1[REDACTED]@").into_owned()
+}
+
 pub struct Ask {
     pub id: String,
     pub action: String,
@@ -2207,6 +2625,15 @@ impl QuestionField {
 /// What you can do with a message you picked from the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageAction {
+    ToggleReasoning,
+    Inspect,
+    Copy,
+    Quote,
+    Reuse,
+    ViewInput,
+    CopyCommand,
+    AddFileReference,
+    ViewDiff,
     /// Copy the conversation up to and including this message into a new session.
     ForkHere,
     /// Delete this message and everything after it.
@@ -2214,18 +2641,59 @@ pub enum MessageAction {
 }
 
 impl MessageAction {
-    /// `(label, what it does)` in menu order.
     #[must_use]
-    pub fn entries() -> [(&'static str, &'static str); 2] {
-        [
-            ("Fork from here", "copy this conversation up to here into a new session"),
-            ("Revert until here", "delete this message and everything after it"),
-        ]
+    pub fn entry(self) -> (&'static str, &'static str, Option<char>) {
+        match self {
+            Self::ToggleReasoning => {
+                ("Expand or collapse", "show or hide the recorded reasoning", Some('t'))
+            }
+            Self::Inspect => {
+                ("Inspect recorded content", "read the saved transcript or tool output", Some(' '))
+            }
+            Self::Copy => ("Copy item", "copy recorded content to the clipboard", Some('c')),
+            Self::Quote => ("Quote into draft", "insert a quote without sending it", Some('q')),
+            Self::Reuse => {
+                ("Reuse in draft", "replace the draft with this user message", Some('e'))
+            }
+            Self::ViewInput => (
+                "View recorded input",
+                "inspect redacted arguments stored with the call",
+                Some('a'),
+            ),
+            Self::CopyCommand => (
+                "Copy recorded command",
+                "copy the saved shell command without executing it",
+                Some('p'),
+            ),
+            Self::AddFileReference => {
+                ("Add file to draft", "insert the recorded path as a file reference", Some('p'))
+            }
+            Self::ViewDiff => {
+                ("View recorded diff", "inspect the diff captured during this run", Some('d'))
+            }
+            Self::ForkHere => (
+                "Fork from here",
+                "copy this conversation up to here into a new session",
+                Some('b'),
+            ),
+            Self::RevertHere => {
+                ("Revert until here", "delete this message and everything after it", Some('r'))
+            }
+        }
     }
 
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            MessageAction::ToggleReasoning => "Expand or collapse",
+            MessageAction::Inspect => "Inspect recorded content",
+            MessageAction::Copy => "Copy item",
+            MessageAction::Quote => "Quote into draft",
+            MessageAction::Reuse => "Reuse in draft",
+            MessageAction::ViewInput => "View recorded input",
+            MessageAction::CopyCommand => "Copy recorded command",
+            MessageAction::AddFileReference => "Add file to draft",
+            MessageAction::ViewDiff => "View recorded diff",
             MessageAction::ForkHere => "Fork from here",
             MessageAction::RevertHere => "Revert until here",
         }
@@ -2235,27 +2703,33 @@ impl MessageAction {
 /// The fork/revert menu, opened on a picked message.
 #[derive(Clone, Debug)]
 pub struct MessageMenu {
-    /// The message the action applies to.
-    pub message: String,
+    /// Stable projected-row identity; resolved again before action execution.
+    pub row_identity: u64,
+    /// Durable message id where the selected row is a user or assistant message.
+    pub message: Option<String>,
     /// A short quote of it, so the user can see what they aimed at.
     pub preview: String,
+    pub actions: Vec<MessageAction>,
     pub choice: usize,
 }
 
 impl MessageMenu {
     #[must_use]
-    pub fn actions(&self) -> [MessageAction; 2] {
-        [MessageAction::ForkHere, MessageAction::RevertHere]
+    pub fn actions(&self) -> &[MessageAction] {
+        &self.actions
     }
 
     #[must_use]
     pub fn selected(&self) -> MessageAction {
-        self.actions()[self.choice.min(1)]
+        self.actions[self.choice.min(self.actions.len().saturating_sub(1))]
     }
 
     pub fn move_by(&mut self, delta: isize) {
-        self.choice =
-            (self.choice as isize + delta).clamp(0, self.actions().len() as isize - 1) as usize;
+        self.choice = if self.actions.is_empty() {
+            0
+        } else {
+            (self.choice as isize + delta).clamp(0, self.actions.len() as isize - 1) as usize
+        };
     }
 }
 
@@ -2959,28 +3433,57 @@ impl App {
     #[must_use]
     pub fn new(runtime: &UiRuntime, tokio: tokio::runtime::Handle) -> Self {
         let settings = runtime.settings();
+        let configured_model = runtime.config().ok().and_then(|config| config.model);
         let (sessions, session_error) =
             match tokio.block_on(runtime.workspace_client().sessions(settings.sessions)) {
                 Ok(sessions) => (sessions, None),
                 Err(error) => (Vec::new(), Some(format!("could not load sessions: {error}"))),
             };
-        let session_id = sessions.first().map(|session| session.id.clone());
         let inspector_open = crossterm::terminal::size().is_ok_and(|(width, _)| width >= 90);
-        let mut app = App {
+        let mut app = Self::from_parts(
+            tokio,
+            settings,
+            sessions,
+            session_error,
+            inspector_open,
+            runtime.skills(),
+            configured_model,
+        );
+        #[cfg(feature = "voice-sherpa")]
+        if let Err(error) = app.load_voice_backends(runtime) {
+            app.push_row(Row::Notice { text: format!("voice models are unavailable: {error}") });
+        }
+        if app.session_id.is_some() {
+            app.load_current(runtime);
+        }
+        app
+    }
+
+    pub(crate) fn from_parts(
+        tokio: tokio::runtime::Handle,
+        settings: crate::settings::Settings,
+        sessions: Vec<zij_client::protocol::SessionSummary>,
+        session_error: Option<String>,
+        inspector_open: bool,
+        skills: Vec<neurust_core::skill::Skill>,
+        configured_model: Option<String>,
+    ) -> Self {
+        App {
             tokio,
             theme: settings.theme,
+            configured_model,
             settings,
             sessions,
             session_index: 0,
             session_filter: String::new(),
             session_filtering: false,
             session_tree: false,
-            session_id,
+            session_id: None,
             can_undo: false,
             // Taken once here rather than per `/skills`: the picker snapshots the
             // list so it cannot change under the cursor, and an empty list at
             // startup is corrected by `/reload`.
-            skills: runtime.skills(),
+            skills,
             skill_index: 0,
             file_candidates: Vec::new(),
             file_filter: String::new(),
@@ -2997,8 +3500,16 @@ impl App {
             pending_task_run_prompt: None,
             active_task_submission_id: None,
             rows: Vec::new(),
+            row_identities: Vec::new(),
+            next_row_identity: 1,
+            tool_started_at: HashMap::new(),
+            tool_durations: HashMap::new(),
+            history_search: String::new(),
+            history_search_active: false,
             arrived: Vec::new(),
             composer: String::new(),
+            drafts: HashMap::new(),
+            pick_positions: HashMap::new(),
             voice: zij_voice::VoiceState::default(),
             voice_capture: None,
             voice_backends: None,
@@ -3014,6 +3525,7 @@ impl App {
             vad_event_tx: None,
             vad_worker_started: false,
             composer_cursor: 0,
+            composer_selection_anchor: None,
             prompt_history: Vec::new(),
             prompt_history_index: None,
             attachments: Vec::new(),
@@ -3036,7 +3548,7 @@ impl App {
             ask: None,
             policy_snapshot: None,
             question: None,
-            mode: Mode::Transcript,
+            mode: Mode::Home,
             palette_filter: String::new(),
             palette_index: 0,
             settings_index: 0,
@@ -3060,17 +3572,13 @@ impl App {
             viewport: 20,
             transcript_height: 0,
             transcript_row_offsets: Vec::new(),
+            transcript_area: ratatui::layout::Rect::default(),
+            last_item_click: None,
             follow_bottom: true,
             streaming: String::new(),
             streaming_id: None,
             spent: Spent::default(),
-        };
-        #[cfg(feature = "voice-sherpa")]
-        if let Err(error) = app.load_voice_backends(runtime) {
-            app.push_row(Row::Notice { text: format!("voice models are unavailable: {error}") });
         }
-        app.load_current(runtime);
-        app
     }
 
     pub fn set_command_expansion_sender(
@@ -3887,6 +4395,7 @@ impl App {
                 Ok(session) => {
                     self.session_id = Some(session.id().to_owned());
                     self.load_sessions(runtime, 20);
+                    self.enter(Mode::Transcript);
                 }
                 Err(error) => {
                     self.push_row(Row::Notice {
@@ -4061,7 +4570,18 @@ impl App {
     #[must_use]
     pub fn pick_at(&self) -> Option<usize> {
         match self.mode {
-            Mode::Picking { at } => Some(at),
+            Mode::Picking { at, .. } => Some(at),
+            Mode::Menu(ref menu) => {
+                self.row_identities.iter().position(|identity| *identity == menu.row_identity)
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn picked_identity(&self) -> Option<u64> {
+        match self.mode {
+            Mode::Picking { identity, .. } => Some(identity),
             _ => None,
         }
     }
@@ -4306,9 +4826,9 @@ impl App {
                             Role::User => {
                                 self.push_row(Row::User { id: entry.message.id.clone(), text })
                             }
-                            Role::Assistant => self
-                                .rows
-                                .push(Row::Assistant { id: entry.message.id.clone(), text }),
+                            Role::Assistant => {
+                                self.push_row(Row::Assistant { id: entry.message.id.clone(), text })
+                            }
                             Role::System => self.push_row(Row::Notice { text }),
                         }
                     }
@@ -4351,7 +4871,7 @@ impl App {
                         let key = part.tool_call_id.clone().unwrap_or_else(|| part.id.clone());
                         let source = tool_diff_source(part.tool_metadata.as_ref());
                         self.push_row(Row::Tool {
-                            id: key,
+                            id: format!("tool:{key}"),
                             name: part.tool_name.clone().unwrap_or_else(|| "tool".into()),
                             status: status_text(part.tool_status),
                             detail: tool_detail_with_attestation(
@@ -4371,6 +4891,7 @@ impl App {
                             diff_before: source.as_ref().map(|(before, _)| before.clone()),
                             diff_after: source.map(|(_, after)| after),
                             review_changes: tool_review_changes(part.tool_metadata.as_ref()),
+                            input: part.tool_input.as_deref().map(redact_tool_input),
                         });
                     }
                 }
@@ -4388,8 +4909,75 @@ impl App {
     /// Rebuilding discards the scroll position and the live streaming state, so
     /// it is worth doing only when something was actually missed.
     pub fn reload_transcript(&mut self, runtime: &UiRuntime) {
+        let selection = self.selection_snapshot_for_reload();
         self.load_current(runtime);
+        self.restore_selection_after_reload(selection);
         self.set_status("some updates were dropped; transcript reloaded".to_string());
+    }
+
+    fn selection_snapshot_for_reload(&self) -> Option<TranscriptSelectionSnapshot> {
+        let (identity, index, mode) = match &self.mode {
+            Mode::Picking { at, identity } => (*identity, *at, RestoredSelectionMode::Picking),
+            Mode::Reader { row_identity, scroll, input } => {
+                (*row_identity, 0, RestoredSelectionMode::Reader { scroll: *scroll, input: *input })
+            }
+            Mode::Menu(menu) => {
+                let at = self
+                    .row_identities
+                    .iter()
+                    .position(|candidate| *candidate == menu.row_identity)?;
+                (
+                    menu.row_identity,
+                    at,
+                    RestoredSelectionMode::Menu { action: menu.actions.get(menu.choice).copied() },
+                )
+            }
+            _ => return None,
+        };
+        let index = self
+            .row_identities
+            .iter()
+            .position(|candidate| *candidate == identity)
+            .unwrap_or(index);
+        let key = projected_row_key(self.rows.get(index)?);
+        Some(TranscriptSelectionSnapshot { index, key, mode })
+    }
+
+    fn restore_selection_after_reload(&mut self, snapshot: Option<TranscriptSelectionSnapshot>) {
+        let Some(snapshot) = snapshot else { return };
+        if self.rows.is_empty() {
+            self.mode = Mode::Transcript;
+            return;
+        }
+        let exact = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| projected_row_key(row) == snapshot.key)
+            .min_by_key(|(index, _)| index.abs_diff(snapshot.index))
+            .map(|(index, _)| index);
+        let at = exact.unwrap_or_else(|| snapshot.index.min(self.rows.len() - 1));
+        let identity = self.row_identities.get(at).copied().unwrap_or_default();
+        self.mode = Mode::Picking { at, identity };
+        self.save_pick_position(at);
+
+        match snapshot.mode {
+            RestoredSelectionMode::Picking => {}
+            RestoredSelectionMode::Reader { scroll, input } if exact.is_some() => {
+                self.mode = Mode::Reader { row_identity: identity, scroll, input };
+            }
+            RestoredSelectionMode::Menu { action } if exact.is_some() => {
+                if self.open_menu().is_ok()
+                    && let Some(menu) = self.menu_mut()
+                    && let Some(choice) = action.and_then(|action| {
+                        menu.actions.iter().position(|candidate| *candidate == action)
+                    })
+                {
+                    menu.choice = choice;
+                }
+            }
+            RestoredSelectionMode::Reader { .. } | RestoredSelectionMode::Menu { .. } => {}
+        }
     }
 
     /// Folds one bus event into the view.
@@ -4498,7 +5086,14 @@ impl App {
                     event.data.get("id").and_then(|v| v.as_str()),
                     event.data.get("name").and_then(|v| v.as_str()),
                 ) {
+                    let key = format!("tool:{id}");
+                    self.tool_durations.remove(&key);
+                    self.tool_started_at.insert(key, std::time::Instant::now());
                     self.upsert_tool(id, name, "running", "", false, None);
+                    if let Some(input) = event.data.get("input") {
+                        let raw = input.as_str().map_or_else(|| input.to_string(), str::to_owned);
+                        self.set_tool_input(id, &raw);
+                    }
                 }
             }
             kind::PERMISSION_ASKED => self.on_permission_ask(&event.data),
@@ -4898,6 +5493,7 @@ impl App {
             self.composer = coding_task_prompt(id, &task_text);
             self.pending_task_run_prompt = Some(self.composer.clone());
             self.composer_cursor = self.composer.len();
+            self.composer_selection_anchor = None;
             self.submit(runtime, tokio);
             return;
         }
@@ -5304,6 +5900,9 @@ impl App {
         let detail = error.or(output).unwrap_or_default();
         let failed = error.is_some();
         self.upsert_tool(key, name, status, detail, failed, data.get("metadata"));
+        if let Some(input) = data.get("tool_input").and_then(serde_json::Value::as_str) {
+            self.set_tool_input(key, input);
+        }
     }
 
     /// `Self::upsert_tool`, for a test that drives the same path an event would.
@@ -5334,6 +5933,12 @@ impl App {
     ) {
         let detail = tool_detail_with_attestation(detail, metadata);
         let key = format!("tool:{id}");
+        if status != "running"
+            && let Some(started) = self.tool_started_at.remove(&key)
+        {
+            let duration = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.tool_durations.insert(key.clone(), duration);
+        }
         let source = tool_diff_source(metadata);
         let rendered = source
             .as_ref()
@@ -5366,8 +5971,20 @@ impl App {
             diff_before: source.as_ref().map(|(before, _)| before.clone()),
             diff_after: source.map(|(_, after)| after),
             review_changes,
+            input: None,
         });
         self.scroll_to_end();
+    }
+
+    fn set_tool_input(&mut self, id: &str, input: &str) {
+        let key = format!("tool:{id}");
+        if let Some(Row::Tool { input: recorded, .. }) = self
+            .rows
+            .iter_mut()
+            .find(|row| matches!(row, Row::Tool { id: row_id, .. } if row_id == &key))
+        {
+            *recorded = Some(redact_tool_input(input));
+        }
     }
 
     /// A `question` arrived. Build the form from it.
@@ -5382,8 +5999,9 @@ impl App {
         let Ok(questions) = serde_json::from_value::<Vec<neurust_core::interaction::Prompt>>(
             data.get("questions").cloned().unwrap_or(serde_json::Value::Null),
         ) else {
-            self.rows
-                .push(Row::Notice { text: "a question arrived malformed and was ignored".into() });
+            self.push_row(Row::Notice {
+                text: "a question arrived malformed and was ignored".into(),
+            });
             return;
         };
         let fields: Vec<QuestionField> = questions
@@ -5650,6 +6268,7 @@ impl App {
                 Ok(session) => {
                     self.session_id = Some(session.id().to_owned());
                     self.load_sessions(runtime, 20);
+                    self.enter(Mode::Transcript);
                 }
                 Err(err) => {
                     self.set_status(format!("could not create a session: {err}"));
@@ -5890,7 +6509,9 @@ impl App {
         self.prompt_history_index = None;
         self.composer.clear();
         self.composer_cursor = 0;
+        self.composer_selection_anchor = None;
         self.attachments.clear();
+        self.save_current_draft();
         if queued {
             self.set_status("prompt queued · it will run after the current turn".to_string());
         } else {
@@ -5931,6 +6552,7 @@ impl App {
     }
 
     pub fn new_session(&mut self, runtime: &UiRuntime, tokio: &tokio::runtime::Handle) {
+        self.save_current_draft();
         match tokio.block_on(
             runtime
                 .workspace_client()
@@ -5938,8 +6560,13 @@ impl App {
         ) {
             Ok(session) => {
                 self.session_id = Some(session.id().to_owned());
+                self.enter(Mode::Transcript);
                 self.clear_rows();
                 self.composer.clear();
+                self.composer_cursor = 0;
+                self.composer_selection_anchor = None;
+                self.attachments.clear();
+                self.restore_draft(Some(session.id().to_owned()));
                 self.set_status("new session".to_string());
                 self.load_sessions(runtime, 20);
             }
@@ -5948,12 +6575,37 @@ impl App {
     }
 
     pub fn open(&mut self, runtime: &UiRuntime, index: usize) {
-        let Some(session) = self.sessions.get(index) else { return };
-        self.session_id = Some(session.id.clone());
+        let Some(session_id) = self.sessions.get(index).map(|session| session.id.clone()) else {
+            return;
+        };
+        self.save_current_draft();
+        self.session_id = Some(session_id.clone());
         self.session_index = index;
+        self.restore_draft(Some(session_id));
         self.close_mode();
         self.scroll = 0;
         self.load_current(runtime);
+    }
+
+    fn save_current_draft(&mut self) {
+        self.drafts.insert(
+            self.session_id.clone(),
+            ComposerDraft {
+                text: self.composer.clone(),
+                cursor: self.composer_cursor.min(self.composer.len()),
+                selection_anchor: self.composer_selection_anchor,
+                attachments: self.attachments.clone(),
+            },
+        );
+    }
+
+    fn restore_draft(&mut self, session: Option<String>) {
+        let draft = self.drafts.get(&session).cloned().unwrap_or_default();
+        self.composer = draft.text;
+        self.composer_cursor = draft.cursor.min(self.composer.len());
+        self.composer_selection_anchor =
+            draft.selection_anchor.filter(|anchor| *anchor <= self.composer.len());
+        self.attachments = draft.attachments;
     }
 
     /// Where the bottom of the transcript is.
@@ -6358,6 +7010,7 @@ impl App {
                 if neurust_core::command::plan(line, &runtime.commands()).is_some() {
                     self.composer = line.to_string();
                     self.composer_cursor = self.composer.len();
+                    self.composer_selection_anchor = None;
                     self.submit(runtime, tokio);
                 } else {
                     self.push_row(Row::Notice { text: format!("unknown command `{other}`") });
@@ -6390,18 +7043,177 @@ impl App {
     // Picking a message out of the transcript
 
     fn pickable_rows(&self) -> Vec<usize> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| match row {
-                Row::User { id, .. } | Row::Assistant { id, .. } if !id.is_empty() => Some(index),
-                Row::Reasoning { .. } => Some(index),
-                _ => None,
+        let needle = self.history_search.to_lowercase();
+        (0..self.rows.len())
+            .filter(|index| {
+                if !self.history_search_active || needle.is_empty() {
+                    return true;
+                }
+                self.row_text(*index).is_some_and(|text| text.to_lowercase().contains(&needle))
             })
             .collect()
     }
 
-    /// Starts picking, landing on the last message.
+    fn row_text(&self, index: usize) -> Option<String> {
+        self.rows.get(index).map(|row| match row {
+            Row::User { text, .. } | Row::Assistant { text, .. } | Row::Reasoning { text, .. } => {
+                text.clone()
+            }
+            Row::Tool { name, status, detail, .. } => format!("{name} {status} {detail}"),
+            Row::Step { text, .. } | Row::Notice { text } => text.clone(),
+        })
+    }
+
+    pub fn begin_history_search(&mut self) {
+        self.history_search.clear();
+        self.history_search_active = true;
+    }
+
+    pub fn history_search_push(&mut self, text: &str) {
+        if !self.history_search_active {
+            return;
+        }
+        self.history_search.push_str(text);
+        self.select_first_search_match();
+    }
+
+    pub fn history_search_backspace(&mut self) {
+        if !self.history_search_active {
+            return;
+        }
+        self.history_search.pop();
+        self.select_first_search_match();
+    }
+
+    pub fn finish_history_search(&mut self) {
+        self.history_search_active = false;
+    }
+
+    fn select_first_search_match(&mut self) {
+        let Some(index) = self.pickable_rows().first().copied() else { return };
+        let identity = self.row_identities.get(index).copied().unwrap_or_default();
+        self.mode = Mode::Picking { at: index, identity };
+        self.reveal_row(index);
+    }
+
+    pub fn pick_edge(&mut self, end: bool) {
+        let rows = self.pickable_rows();
+        let Some(index) = (if end { rows.last() } else { rows.first() }).copied() else { return };
+        let identity = self.row_identities.get(index).copied().unwrap_or_default();
+        self.mode = Mode::Picking { at: index, identity };
+        self.reveal_row(index);
+    }
+
+    pub fn move_to_user_prompt(&mut self, direction: isize) {
+        let rows = self.pickable_rows();
+        let Some(current) = self.pick_at() else { return };
+        let user_rows: Vec<usize> = rows
+            .into_iter()
+            .filter(|index| matches!(self.rows.get(*index), Some(Row::User { .. })))
+            .collect();
+        if user_rows.is_empty() {
+            return;
+        }
+        let current_prompt =
+            user_rows.iter().rposition(|index| *index <= current).unwrap_or(0) as isize;
+        let next = (current_prompt + direction).clamp(0, user_rows.len() as isize - 1) as usize;
+        let index = user_rows[next];
+        let identity = self.row_identities.get(index).copied().unwrap_or_default();
+        self.mode = Mode::Picking { at: index, identity };
+        self.reveal_row(index);
+    }
+
+    pub fn inspect_picked(&mut self) {
+        let Some(identity) = self.picked_identity() else { return };
+        self.enter(Mode::Reader { row_identity: identity, scroll: 0, input: false });
+    }
+
+    /// Returns from a recorded-content reader to the item that opened it.
+    pub fn close_reader(&mut self) {
+        let Mode::Reader { row_identity, .. } = self.mode else { return };
+        if let Some(at) = self.row_identities.iter().position(|identity| *identity == row_identity)
+        {
+            self.mode = Mode::Picking { at, identity: row_identity };
+            self.save_pick_position(at);
+            self.reveal_row(at);
+            return;
+        }
+        if self.rows.is_empty() {
+            self.close_mode();
+            return;
+        }
+        let at = self
+            .session_id
+            .as_ref()
+            .and_then(|session| self.pick_positions.get(session))
+            .copied()
+            .unwrap_or(0)
+            .min(self.rows.len() - 1);
+        let identity = self.row_identities.get(at).copied().unwrap_or_default();
+        self.mode = Mode::Picking { at, identity };
+        self.save_pick_position(at);
+        self.reveal_row(at);
+    }
+
+    pub fn reader_content(&self) -> Option<(String, String)> {
+        let Mode::Reader { row_identity, input, .. } = self.mode else { return None };
+        let index = self.row_identities.iter().position(|identity| *identity == row_identity)?;
+        let row = self.rows.get(index)?;
+        let (title, body) = match row {
+            Row::User { text, .. } => ("User message".to_owned(), text.clone()),
+            Row::Assistant { text, .. } => ("Zij response".to_owned(), text.clone()),
+            Row::Reasoning { text, .. } => ("Recorded reasoning".to_owned(), text.clone()),
+            Row::Tool { name, status, detail, diff_path, diff, input: recorded_input, .. } => {
+                let title = format!("{} · {}", name, status);
+                if input {
+                    (
+                        "Recorded tool input".to_owned(),
+                        recorded_input
+                            .clone()
+                            .unwrap_or_else(|| "Tool input was not recorded.".into()),
+                    )
+                } else if let Some(diff) = diff {
+                    (
+                        title,
+                        format!("{}\n\n{diff}", diff_path.as_deref().unwrap_or("recorded diff")),
+                    )
+                } else {
+                    (title, detail.clone())
+                }
+            }
+            Row::Step { text, .. } => ("Usage".to_owned(), text.clone()),
+            Row::Notice { text } => ("Notice".to_owned(), text.clone()),
+        };
+        Some((title, body))
+    }
+
+    pub fn reader_scroll(&mut self, delta: isize) {
+        if let Mode::Reader { scroll, .. } = &mut self.mode {
+            *scroll = (*scroll as isize + delta).max(0) as usize;
+        }
+    }
+
+    pub fn reader_to_start(&mut self) {
+        if let Mode::Reader { scroll, .. } = &mut self.mode {
+            *scroll = 0;
+        }
+    }
+
+    pub fn reader_to_end(&mut self) {
+        if let Mode::Reader { scroll, .. } = &mut self.mode {
+            *scroll = usize::MAX;
+        }
+    }
+
+    #[must_use]
+    pub fn reader_scroll_offset(&self) -> usize {
+        match self.mode {
+            Mode::Reader { scroll, .. } => scroll,
+            _ => 0,
+        }
+    }
+
+    /// Starts picking at this session's saved row, or the last row on first use.
     ///
     /// Returns false with a reason when there is nothing to pick, because
     /// entering a mode where `↑`/`↓` do nothing is worse than saying so.
@@ -6410,7 +7222,17 @@ impl App {
         let Some(&last) = rows.last() else {
             return Err("this session has no messages yet".to_string());
         };
-        self.enter(Mode::Picking { at: last });
+        let at = self
+            .session_id
+            .as_ref()
+            .and_then(|session| self.pick_positions.get(session))
+            .copied()
+            .filter(|saved| rows.contains(saved))
+            .unwrap_or(last);
+        let identity = self.row_identities.get(at).copied().unwrap_or_default();
+        self.history_search_active = false;
+        self.enter(Mode::Picking { at, identity });
+        self.save_pick_position(at);
         Ok(())
     }
 
@@ -6421,32 +7243,56 @@ impl App {
         }
     }
 
-    /// Moves the pick by `delta` message rows.
+    /// Moves the pick by `delta` displayed transcript rows.
     ///
-    /// Counts *messages*, not rows, so a tool line or a cost line between two
-    /// messages is skipped rather than landed on. `at` is a row index because
-    /// that is what the transcript draws, and converting on the way in and out
-    /// would be one more place to get wrong.
+    /// Tool calls, costs, notices, and reasoning are individual stops because
+    /// selection follows the visible transcript rather than the message store.
     pub fn move_pick(&mut self, delta: isize) {
-        let Mode::Picking { at } = self.mode else { return };
+        let Mode::Picking { at, identity } = self.mode else { return };
         let messages = self.pickable_rows();
         if messages.is_empty() {
             return;
         }
+        let resolved = self.row_identities.iter().position(|candidate| *candidate == identity);
+        let at = resolved.unwrap_or(at);
         let current = messages.iter().position(|&row| row == at).unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, messages.len() as isize - 1) as usize;
-        if let Mode::Picking { at } = &mut self.mode {
-            *at = messages[next];
+        let next_row = messages[next];
+        let next_identity = self.row_identities.get(next_row).copied().unwrap_or_default();
+        if let Mode::Picking { at, .. } = &mut self.mode {
+            *at = next_row;
         }
-        self.reveal_row(messages[next]);
+        if let Mode::Picking { identity, .. } = &mut self.mode {
+            *identity = next_identity;
+        }
+        self.save_pick_position(next_row);
+        self.reveal_row(next_row);
+    }
+
+    fn save_pick_position(&mut self, row: usize) {
+        if let Some(session) = self.session_id.as_ref() {
+            self.pick_positions.insert(session.clone(), row);
+        }
     }
 
     pub fn toggle_picked_reasoning(&mut self) -> bool {
         let Some(index) = self.pick_at() else { return false };
         let Some(Row::Reasoning { expanded, .. }) = self.rows.get_mut(index) else { return false };
         *expanded = !*expanded;
-        self.keep_at_bottom();
+        self.reveal_row(index);
         true
+    }
+
+    fn toggle_reasoning_identity(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            return;
+        };
+        if let Some(Row::Reasoning { expanded, .. }) = self.rows.get_mut(index) {
+            *expanded = !*expanded;
+            self.mode = Mode::Picking { at: index, identity };
+            self.reveal_row(index);
+        }
     }
 
     pub fn reveal_row(&mut self, index: usize) {
@@ -6457,6 +7303,54 @@ impl App {
             self.scroll = end.saturating_sub(self.viewport);
         }
         self.follow_bottom = self.scroll == self.scroll_max();
+    }
+
+    pub fn click_transcript(&mut self, x: u16, y: u16) -> bool {
+        let area = self.transcript_area;
+        if x < area.x
+            || x >= area.x.saturating_add(area.width)
+            || y < area.y
+            || y >= area.y.saturating_add(area.height)
+        {
+            return false;
+        }
+        let line = self.scroll.saturating_add(usize::from(y - area.y));
+        let Some(index) = self
+            .transcript_row_offsets
+            .iter()
+            .position(|(start, end)| line >= *start && line < *end)
+            .or_else(|| {
+                self.transcript_row_offsets
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, (start, end))| {
+                        if line < *start {
+                            *start - line
+                        } else {
+                            line.saturating_sub(end.saturating_sub(1))
+                        }
+                    })
+                    .map(|(index, _)| index)
+            })
+        else {
+            return false;
+        };
+        let Some(identity) = self.row_identities.get(index).copied() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let double_click = self.last_item_click.is_some_and(|(previous, at)| {
+            previous == identity && now.duration_since(at) <= std::time::Duration::from_millis(450)
+        });
+        self.last_item_click = Some((identity, now));
+        self.history_search_active = false;
+        self.mode = Mode::Picking { at: index, identity };
+        self.save_pick_position(index);
+        self.reveal_row(index);
+        if double_click {
+            let _ = self.open_menu();
+        }
+        true
     }
 
     // Background commands
@@ -7264,6 +8158,7 @@ impl App {
             task.trim()
         );
         self.composer_cursor = self.composer.len();
+        self.composer_selection_anchor = None;
         self.submit(runtime, tokio);
     }
 
@@ -7317,6 +8212,7 @@ impl App {
                     self.persist_plan(runtime);
                     self.composer = prompt;
                     self.composer_cursor = self.composer.len();
+                    self.composer_selection_anchor = None;
                     self.submit(runtime, tokio);
                 } else {
                     self.set_status(format!("implementation mode · agent {agent}"));
@@ -7347,14 +8243,19 @@ impl App {
     }
 
     pub fn insert_composer(&mut self, text: &str) {
-        let cursor = self.composer_cursor.min(self.composer.len());
-        let cursor = floor_char_boundary(&self.composer, cursor);
+        self.delete_composer_selection();
+        let cursor =
+            floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
         self.composer.insert_str(cursor, text);
         self.composer_cursor = cursor + text.len();
+        self.composer_selection_anchor = None;
         self.prompt_history_index = None;
     }
 
     pub fn composer_backspace(&mut self) {
+        if self.delete_composer_selection() {
+            return;
+        }
         let cursor =
             floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
         if let Some((start, _)) = self.composer[..cursor].char_indices().next_back() {
@@ -7363,7 +8264,75 @@ impl App {
         }
     }
 
+    pub fn composer_delete(&mut self) {
+        if self.delete_composer_selection() {
+            return;
+        }
+        let cursor =
+            floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
+        if let Some((next, _)) = self.composer[cursor..].char_indices().nth(1) {
+            self.composer.replace_range(cursor..cursor + next, "");
+        } else if cursor < self.composer.len() {
+            let end =
+                self.composer[cursor..].chars().next().map_or(cursor, |ch| cursor + ch.len_utf8());
+            self.composer.replace_range(cursor..end, "");
+        }
+    }
+
+    fn delete_composer_selection(&mut self) -> bool {
+        let Some(anchor) = self.composer_selection_anchor.take() else { return false };
+        let start = floor_char_boundary(&self.composer, anchor.min(self.composer.len()))
+            .min(self.composer_cursor);
+        let end = floor_char_boundary(&self.composer, anchor.min(self.composer.len()))
+            .max(self.composer_cursor);
+        if start == end {
+            return false;
+        }
+        self.composer.replace_range(start..end, "");
+        self.composer_cursor = start;
+        true
+    }
+
+    pub fn composer_select_all(&mut self) {
+        self.composer_selection_anchor = Some(0);
+        self.composer_cursor = self.composer.len();
+    }
+
+    pub fn composer_select_left(&mut self) {
+        self.composer_selection_anchor.get_or_insert(self.composer_cursor);
+        let cursor =
+            floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
+        self.composer_cursor =
+            self.composer[..cursor].char_indices().next_back().map_or(0, |(index, _)| index);
+    }
+
+    pub fn composer_select_right(&mut self) {
+        self.composer_selection_anchor.get_or_insert(self.composer_cursor);
+        let cursor =
+            floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
+        self.composer_cursor = self.composer[cursor..]
+            .char_indices()
+            .nth(1)
+            .map_or(self.composer.len(), |(index, _)| cursor + index);
+    }
+
+    #[must_use]
+    pub fn composer_selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.composer_selection_anchor?;
+        let start = floor_char_boundary(&self.composer, anchor.min(self.composer.len()))
+            .min(self.composer_cursor);
+        let end = floor_char_boundary(&self.composer, anchor.min(self.composer.len()))
+            .max(self.composer_cursor);
+        (start < end).then_some((start, end))
+    }
+
     pub fn composer_left(&mut self) {
+        if let Some((start, _)) = self.composer_selection() {
+            self.composer_selection_anchor = None;
+            self.composer_cursor = start;
+            return;
+        }
+        self.composer_selection_anchor = None;
         let cursor =
             floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
         self.composer_cursor =
@@ -7371,6 +8340,12 @@ impl App {
     }
 
     pub fn composer_right(&mut self) {
+        if let Some((_, end)) = self.composer_selection() {
+            self.composer_selection_anchor = None;
+            self.composer_cursor = end;
+            return;
+        }
+        self.composer_selection_anchor = None;
         let cursor =
             floor_char_boundary(&self.composer, self.composer_cursor.min(self.composer.len()));
         self.composer_cursor = self.composer[cursor..]
@@ -7388,6 +8363,7 @@ impl App {
         self.prompt_history_index = (next < self.prompt_history.len()).then_some(next);
         self.composer = self.prompt_history.get(next).cloned().unwrap_or_default();
         self.composer_cursor = self.composer.len();
+        self.composer_selection_anchor = None;
     }
 
     /// Moves the picker's selection.
@@ -7436,7 +8412,7 @@ impl App {
     /// The picked message, with a short quote of it.
     #[must_use]
     pub fn picked(&self) -> Option<(String, String)> {
-        let Mode::Picking { at } = self.mode else { return None };
+        let Mode::Picking { at, .. } = self.mode else { return None };
         let row = self.rows.get(at)?;
         match row {
             Row::User { id, text } | Row::Assistant { id, text } if !id.is_empty() => {
@@ -7448,18 +8424,90 @@ impl App {
     }
 
     pub fn open_menu(&mut self) -> Result<(), String> {
-        if self.running() {
-            return Err("interrupt the turn before changing the transcript".to_string());
-        }
-        let Some((message, preview)) = self.picked() else {
-            return Err("select a message first".to_string());
+        let Some(index) = self.pick_at() else {
+            return Err("select a transcript item first".into());
         };
-        self.enter(Mode::Menu(Box::new(MessageMenu { message, preview, choice: 0 })));
+        let Some(row) = self.rows.get(index) else {
+            return Err("the selected item is no longer available".into());
+        };
+        let row_identity = self.row_identities.get(index).copied().unwrap_or_default();
+        let (message, preview) = match row {
+            Row::User { id, text } | Row::Assistant { id, text } => {
+                ((!id.is_empty()).then(|| id.clone()), crate::tui::ui::preview(text))
+            }
+            _ => (None, crate::tui::ui::preview(&self.row_text(index).unwrap_or_default())),
+        };
+        let actions = self.selection_actions(index);
+        self.enter(Mode::Menu(Box::new(MessageMenu {
+            row_identity,
+            message,
+            preview,
+            actions,
+            choice: 0,
+        })));
         Ok(())
+    }
+
+    pub fn selected_actions(&self) -> Vec<MessageAction> {
+        self.pick_at().map_or_else(Vec::new, |index| self.selection_actions(index))
+    }
+
+    fn selection_actions(&self, index: usize) -> Vec<MessageAction> {
+        let Some(row) = self.rows.get(index) else { return Vec::new() };
+        let mut actions = vec![MessageAction::Inspect, MessageAction::Copy, MessageAction::Quote];
+        match row {
+            Row::Reasoning { .. } => actions.insert(0, MessageAction::ToggleReasoning),
+            Row::User { .. } => actions.push(MessageAction::Reuse),
+            _ => {}
+        }
+        if let Row::Tool { input: Some(_), name, .. } = row {
+            actions.push(MessageAction::ViewInput);
+            if name.eq_ignore_ascii_case("shell") || name.eq_ignore_ascii_case("bash") {
+                actions.push(MessageAction::CopyCommand);
+            }
+        }
+        if matches!(row, Row::Tool { diff: Some(_), .. }) {
+            actions.push(MessageAction::ViewDiff);
+        }
+        if self.tool_path(index).is_some_and(|_| {
+            matches!(
+                row,
+                Row::Tool { name, .. }
+                    if ["read", "write", "edit", "patch"]
+                        .iter()
+                        .any(|file_tool| name.eq_ignore_ascii_case(file_tool))
+            )
+        }) {
+            actions.push(MessageAction::AddFileReference);
+        }
+        let has_message_id =
+            matches!(row, Row::User { id, .. } | Row::Assistant { id, .. } if !id.is_empty());
+        if has_message_id && !self.running() {
+            actions.push(MessageAction::ForkHere);
+            actions.push(MessageAction::RevertHere);
+        }
+        actions
+    }
+
+    fn tool_path(&self, index: usize) -> Option<String> {
+        match self.rows.get(index) {
+            Some(Row::Tool { diff_path, review_changes, .. }) => diff_path
+                .clone()
+                .or_else(|| review_changes.first().map(|change| change.path.clone())),
+            _ => None,
+        }
     }
 
     pub fn close_menu(&mut self) {
         if self.mode.is(ModeKind::Menu) {
+            let identity = self.menu().map(|menu| menu.row_identity);
+            if let Some(identity) = identity {
+                let at = self.row_identities.iter().position(|candidate| *candidate == identity);
+                if let Some(at) = at {
+                    self.mode = Mode::Picking { at, identity };
+                    return;
+                }
+            }
             self.close_mode();
         }
     }
@@ -7481,6 +8529,130 @@ impl App {
         }
     }
 
+    fn copy_row_identity(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        let Some(text) = self.row_text(index) else { return };
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
+            Ok(()) => self.set_status("copied recorded item"),
+            Err(_) => self.set_status("could not write to the system clipboard"),
+        }
+    }
+
+    fn view_row_input(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        if !matches!(self.rows.get(index), Some(Row::Tool { input: Some(_), .. })) {
+            self.set_status("recorded tool input is unavailable");
+            return;
+        }
+        self.enter(Mode::Reader { row_identity: identity, scroll: 0, input: true });
+    }
+
+    fn copy_row_command(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        let Some(Row::Tool { input: Some(input), .. }) = self.rows.get(index) else {
+            self.set_status("recorded shell input is unavailable");
+            return;
+        };
+        let command = serde_json::from_str::<serde_json::Value>(input)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("command")
+                    .or_else(|| value.get("cmd"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| input.clone());
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(command)) {
+            Ok(()) => self.set_status("copied the recorded shell command · nothing was executed"),
+            Err(_) => self.set_status("could not write to the system clipboard"),
+        }
+    }
+
+    fn quote_row_identity(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        let Some(text) = self.row_text(index) else { return };
+        let quote = text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+        if !self.composer.is_empty() && !self.composer.ends_with('\n') {
+            self.insert_composer("\n");
+        }
+        self.insert_composer(&quote);
+    }
+
+    fn reuse_row_identity(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        let Some(Row::User { text, .. }) = self.rows.get(index) else {
+            self.set_status("only a user message can be reused");
+            return;
+        };
+        self.composer = text.clone();
+        self.composer_cursor = self.composer.len();
+        self.composer_selection_anchor = None;
+        self.enter(Mode::Transcript);
+    }
+
+    fn add_row_file_reference(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        let path = match self.rows.get(index) {
+            Some(Row::Tool { diff_path, review_changes, .. }) => diff_path
+                .clone()
+                .or_else(|| review_changes.first().map(|change| change.path.clone())),
+            _ => None,
+        };
+        let Some(path) = path else {
+            self.set_status("this item has no recorded file path");
+            return;
+        };
+        if !self.composer.is_empty() && !self.composer.ends_with(char::is_whitespace) {
+            self.insert_composer(" ");
+        }
+        self.insert_composer(&format!("@{}", path.replace('\\', "/")));
+    }
+
+    fn view_row_diff(&mut self, identity: u64) {
+        let Some(index) = self.row_identities.iter().position(|candidate| *candidate == identity)
+        else {
+            self.set_status("the selected item is no longer available");
+            return;
+        };
+        let Some(Row::Tool { diff: Some(body), diff_path, diff_before, diff_after, .. }) =
+            self.rows.get(index)
+        else {
+            self.set_status("no recorded diff is available for this item");
+            return;
+        };
+        self.enter(Mode::Diff(Box::new(DiffOverlay {
+            path: diff_path.clone().unwrap_or_else(|| "recorded file change".into()),
+            body: body.clone(),
+            before: diff_before.clone().unwrap_or_default(),
+            after: diff_after.clone().unwrap_or_default(),
+        })));
+    }
+
     /// Applies the menu's choice.
     ///
     /// A revert that cannot be undone opens a confirm instead of happening. The
@@ -7496,12 +8668,45 @@ impl App {
             return;
         };
         match action {
+            MessageAction::ToggleReasoning => self.toggle_reasoning_identity(menu.row_identity),
+            MessageAction::Inspect => {
+                if self.row_identities.contains(&menu.row_identity) {
+                    self.enter(Mode::Reader {
+                        row_identity: menu.row_identity,
+                        scroll: 0,
+                        input: false,
+                    });
+                } else {
+                    self.push_row(Row::Notice {
+                        text: "the selected item is no longer available".into(),
+                    });
+                }
+            }
+            MessageAction::Copy => self.copy_row_identity(menu.row_identity),
+            MessageAction::Quote => self.quote_row_identity(menu.row_identity),
+            MessageAction::Reuse => self.reuse_row_identity(menu.row_identity),
+            MessageAction::ViewInput => self.view_row_input(menu.row_identity),
+            MessageAction::CopyCommand => self.copy_row_command(menu.row_identity),
+            MessageAction::AddFileReference => self.add_row_file_reference(menu.row_identity),
+            MessageAction::ViewDiff => self.view_row_diff(menu.row_identity),
             MessageAction::ForkHere => {
-                if let Err(err) = self.fork_at(runtime, tokio, &menu.message) {
+                let Some(message) = menu.message.as_deref() else {
+                    self.push_row(Row::Notice {
+                        text: "fork is available only on a saved message".into(),
+                    });
+                    return;
+                };
+                if let Err(err) = self.fork_at(runtime, tokio, message) {
                     self.push_row(Row::Notice { text: err });
                 }
             }
             MessageAction::RevertHere => {
+                let Some(message) = menu.message.as_deref() else {
+                    self.push_row(Row::Notice {
+                        text: "revert is available only on a saved message".into(),
+                    });
+                    return;
+                };
                 let session = match self.current() {
                     Ok(session) => session,
                     Err(err) => {
@@ -7513,7 +8718,7 @@ impl App {
                     runtime
                         .workspace_client()
                         .attach_session(session.to_owned())
-                        .revert_state(Some(&menu.message)),
+                        .revert_state(Some(message)),
                 ) {
                     Ok(state) => state,
                     Err(error) => {
@@ -7524,7 +8729,7 @@ impl App {
                     }
                 };
                 if revert_state["revert_guard"]["undoable"].as_bool() == Some(true) {
-                    if let Err(err) = self.revert_from(runtime, tokio, &session, &menu.message) {
+                    if let Err(err) = self.revert_from(runtime, tokio, &session, message) {
                         self.push_row(Row::Notice { text: err });
                     }
                     return;
@@ -7546,7 +8751,7 @@ impl App {
                     return;
                 };
                 self.enter(Mode::Confirm(Box::new(Confirm {
-                    kind: ConfirmKind::RevertFrom { session, message: menu.message },
+                    kind: ConfirmKind::RevertFrom { session, message: message.to_owned() },
                     preview: menu.preview,
                     removed_messages: messages,
                     removed_parts: parts,
@@ -7830,6 +9035,13 @@ impl App {
     /// Whether `/undo` would do anything, read fresh from the log.
     #[must_use]
     pub fn can_undo(&self, _runtime: &UiRuntime) -> bool {
+        self.can_undo
+    }
+
+    /// Whether the transcript currently has a reversible operation, for views
+    /// that do not own a runtime handle (such as the footer renderer).
+    #[must_use]
+    pub fn undo_available(&self) -> bool {
         self.can_undo
     }
 
@@ -8165,6 +9377,8 @@ impl App {
     /// text, and a row that arrived without a stamp would simply never be marked.
     pub fn push_row(&mut self, row: Row) {
         self.arrived.push(std::time::Instant::now());
+        self.row_identities.push(self.next_row_identity);
+        self.next_row_identity = self.next_row_identity.wrapping_add(1).max(1);
         self.rows.push(row);
     }
 
@@ -8176,7 +9390,18 @@ impl App {
     /// many were cleared.
     pub fn clear_rows(&mut self) {
         self.arrived.clear();
+        self.row_identities.clear();
         self.rows.clear();
+        self.tool_started_at.clear();
+        self.tool_durations.clear();
+    }
+
+    /// Duration measured from live `tool.called` to its durable result event.
+    /// Historical tool parts do not contain a duration, so the UI leaves it
+    /// blank rather than estimating from when the session was reopened.
+    #[must_use]
+    pub fn tool_duration_ms(&self, row_id: &str) -> Option<u64> {
+        self.tool_durations.get(row_id).copied()
     }
 
     /// Sets the status line.
@@ -12048,8 +13273,8 @@ mod model_profile_tests {
 #[cfg(test)]
 mod mode_tests {
     use super::{
-        Confirm, ConfirmKind, DiffOverlay, MessageMenu, Mode, ModeKind, ReviewOverlay,
-        parse_plan_steps,
+        Confirm, ConfirmKind, DiffOverlay, MessageAction, MessageMenu, Mode, ModeKind,
+        ReviewOverlay, parse_plan_steps,
     };
     use crate::tui::jobs::OutputView;
 
@@ -12060,8 +13285,10 @@ mod mode_tests {
     /// place to be covered.
     fn every_mode() -> Vec<Mode> {
         vec![
+            Mode::Home,
             Mode::Transcript,
-            Mode::Picking { at: 0 },
+            Mode::Picking { at: 0, identity: 0 },
+            Mode::Reader { row_identity: 0, scroll: 0, input: false },
             Mode::Sessions,
             Mode::Skills,
             Mode::Files,
@@ -12081,13 +13308,16 @@ mod mode_tests {
                 selected: 0,
             })),
             Mode::Palette,
+            Mode::Help,
             Mode::Settings,
             Mode::Prompts,
             Mode::ProviderSetup,
             Mode::ConfigRecovery,
             Mode::Menu(Box::new(MessageMenu {
-                message: String::new(),
+                row_identity: 0,
+                message: None,
                 preview: String::new(),
+                actions: vec![MessageAction::Copy],
                 choice: 0,
             })),
             Mode::Confirm(Box::new(Confirm {
@@ -12165,28 +13395,31 @@ mod mode_tests {
         }
     }
 
-    /// Only the transcript types. Everything else is a decision, a list, a viewer
-    /// or a picker, and each of those would be wrong to type a character into.
+    /// The transcript and first-run home both accept prompt text.
     #[test]
     fn only_the_transcript_takes_text() {
         for mode in every_mode() {
             assert_eq!(
                 mode.types_into_composer(),
-                mode.is(ModeKind::Transcript),
+                matches!(mode.kind(), ModeKind::Home | ModeKind::Transcript),
                 "{} disagrees with itself about taking text",
                 mode.kind().name()
             );
         }
     }
 
-    /// The two viewers take the whole screen and are `Clear`ed; the rest are
-    /// panels drawn over a transcript that stays legible behind them.
+    /// Reader, help, and full-screen output views replace the shared work surface.
     #[test]
     fn only_the_viewers_are_full_screen() {
         for mode in every_mode() {
             let expected = matches!(
                 mode.kind(),
-                ModeKind::Output | ModeKind::Diff | ModeKind::Review | ModeKind::Prompts
+                ModeKind::Reader
+                    | ModeKind::Help
+                    | ModeKind::Output
+                    | ModeKind::Diff
+                    | ModeKind::Review
+                    | ModeKind::Prompts
             );
             assert_eq!(
                 mode.is_full_screen(),

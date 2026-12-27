@@ -11,7 +11,7 @@ mod support {
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
-use zij_tui::tui::state::{App, MessageAction, ModeKind, Row};
+use zij_tui::tui::state::{App, MessageAction, Mode, ModeKind, Row};
 use zij_tui::tui::ui::preview;
 /// A session with a few exchanges already in it, as ids the view can act on.
 ///
@@ -47,7 +47,11 @@ fn seeded_with(harness: &support::Harness, app: &mut App, prior_revert: bool) {
         rows.push(Row::Assistant { id: assistant, text: format!("answer {index}") });
     }
     app.session_id = Some(session_id);
-    app.rows = rows;
+    app.mode = Mode::Transcript;
+    app.clear_rows();
+    for row in rows {
+        app.push_row(row);
+    }
 }
 
 fn seeded(harness: &support::Harness, app: &mut App) {
@@ -122,37 +126,40 @@ fn picking_starts_on_the_last_message() {
     assert_eq!(quote, "answer 2");
 }
 
-/// The cursor moves between *messages*, not lines. A tool row or a cost line has
-/// nothing to revert to, and stopping there means aiming at something and having
-/// nothing happen.
+/// Every visible transcript item is a stop, including tool calls and usage.
 #[test]
-fn the_pick_moves_between_messages_not_lines() {
+fn the_pick_moves_once_per_visible_transcript_item() {
     let harness = support::harness();
     let mut app = harness.app();
     seeded(&harness, &mut app);
-    app.rows.insert(
-        3,
-        Row::Tool {
-            id: "call_1".into(),
-            name: "read".into(),
-            status: "completed".into(),
-            detail: "output".into(),
-            failed: false,
-            diff: None,
-            diff_path: None,
-            diff_before: None,
-            diff_after: None,
-            review_changes: Vec::new(),
-        },
-    );
-    app.rows.push(Row::Step { text: "10 tokens".into(), tokens: 10, cost: 0.0, duration_ms: 1 });
+    let original = app.rows.clone();
+    app.clear_rows();
+    for (index, row) in original.into_iter().enumerate() {
+        if index == 3 {
+            app.push_row(Row::Tool {
+                id: "call_1".into(),
+                name: "read".into(),
+                status: "completed".into(),
+                detail: "output".into(),
+                failed: false,
+                diff: None,
+                diff_path: Some("src/lib.rs".into()),
+                diff_before: None,
+                diff_after: None,
+                review_changes: Vec::new(),
+                input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+            });
+        }
+        app.push_row(row);
+    }
+    app.push_row(Row::Step { text: "10 tokens".into(), tokens: 10, cost: 0.0, duration_ms: 1 });
 
     app.begin_pick().unwrap();
-    app.move_pick(-2);
-    // The assistant row above the tool line, not the tool line itself.
-    assert_eq!(app.picked().unwrap().0, seeded_message(&app, 3));
-    app.move_pick(-1);
-    assert_eq!(app.picked().unwrap().0, seeded_message(&app, 2));
+    assert_eq!(app.pick_at(), Some(7), "the latest usage row is selectable");
+    for expected in [6, 5, 4, 3, 2, 1, 0] {
+        app.move_pick(-1);
+        assert_eq!(app.pick_at(), Some(expected), "selection skipped a visible item");
+    }
 }
 
 /// Clamps, not wraps. Wrapping silently jumps from the oldest message to the
@@ -202,13 +209,15 @@ fn the_menu_shows_both_actions_and_the_message() {
     app.open_menu().expect("a message is picked");
 
     let menu = app.menu().expect("the menu is open");
-    assert_eq!(menu.message, seeded_message(&app, 2));
+    assert_eq!(menu.message, Some(seeded_message(&app, 2)));
     assert_eq!(menu.preview, "question 1");
     assert_eq!(menu.choice, 0);
-    assert_eq!(menu.selected(), MessageAction::ForkHere);
+    assert_eq!(menu.selected(), MessageAction::Inspect);
 
     let screen = render(&mut app, 100, 24);
-    for expected in ["Fork from here", "Revert until here", "question 1"] {
+    for expected in
+        ["Inspect recorded content", "Fork from here", "Revert until here", "question 1"]
+    {
         assert!(screen.contains(expected), "`{expected}` is not on screen:\n{screen}");
     }
 }
@@ -333,21 +342,24 @@ fn previews_are_one_line_and_cut_cleanly() {
     assert!(long.starts_with(cut.trim_end_matches('…')), "the preview is not a prefix of the text");
 }
 
-/// A row that has not been given an id yet — the optimistic row `submit` pushes
-/// before the store has assigned one — is not selectable. Acting on an empty id
-/// would revert "from nothing".
+/// An optimistic row without a durable id is still selectable for inspection,
+/// copying and quoting, but cannot be used for message-level operations.
 #[test]
-fn a_row_with_no_id_yet_is_not_pickable() {
+fn an_unsaved_row_has_no_durable_message_actions() {
     let harness = support::harness();
     let mut app = harness.app();
     seeded(&harness, &mut app);
-    app.rows = vec![
-        Row::User { id: String::new(), text: "just asked".into() },
-        Row::Assistant { id: "msg_a1".into(), text: "answer".into() },
-    ];
+    app.clear_rows();
+    app.push_row(Row::User { id: String::new(), text: "just asked".into() });
+    app.push_row(Row::Assistant { id: "msg_a1".into(), text: "answer".into() });
 
     app.begin_pick().unwrap();
-    assert_eq!(app.picked().unwrap().0, "msg_a1", "the pick landed on a row with no id");
+    assert_eq!(app.picked().unwrap().0, "msg_a1");
+    app.move_pick(-1);
+    assert!(app.picked().is_none(), "an unsaved row has no durable message id");
+    app.open_menu().unwrap();
+    assert!(!app.menu().unwrap().actions().contains(&MessageAction::ForkHere));
+    assert!(!app.menu().unwrap().actions().contains(&MessageAction::RevertHere));
 }
 
 /// When the store does assign that id, the row becomes selectable. Without this
@@ -358,7 +370,7 @@ fn an_optimistic_row_becomes_pickable_once_it_has_an_id() {
     let harness = support::harness();
     let mut app = harness.app();
     app.session_id = Some("ses_p".to_string());
-    app.rows = vec![Row::User { id: String::new(), text: "just asked".into() }];
+    app.push_row(Row::User { id: String::new(), text: "just asked".into() });
 
     app.on_event(
         &harness.runtime,

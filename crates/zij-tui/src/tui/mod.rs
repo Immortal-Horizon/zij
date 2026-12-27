@@ -9,6 +9,7 @@
 //! awkward ones — a terminal one row tall, a dialog wider than the screen — be
 //! tested directly rather than discovered by someone with a small window.
 
+pub mod art;
 pub mod context;
 pub mod instruction_graph;
 pub mod jobs;

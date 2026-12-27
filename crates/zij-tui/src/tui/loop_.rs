@@ -11,7 +11,7 @@ use crate::tui::state::{
 use crate::tui::ui;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    KeyModifiers, MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -521,10 +521,42 @@ pub fn handle_event(
             true
         }
         Event::Paste(_) if app.command_expansion_pending() => false,
-        Event::Paste(text) if app.mode() == ModeKind::Transcript => {
+        Event::Paste(text) if matches!(app.mode(), ModeKind::Transcript | ModeKind::Home) => {
             app.insert_composer(&text);
             true
         }
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left)
+                if matches!(app.mode(), ModeKind::Transcript | ModeKind::Picking) =>
+            {
+                app.click_transcript(mouse.column, mouse.row)
+            }
+            MouseEventKind::ScrollUp if app.mode() == ModeKind::Reader => {
+                app.reader_scroll(-3);
+                true
+            }
+            MouseEventKind::ScrollDown if app.mode() == ModeKind::Reader => {
+                app.reader_scroll(3);
+                true
+            }
+            MouseEventKind::ScrollUp if app.mode() == ModeKind::Picking => {
+                app.move_pick(-1);
+                true
+            }
+            MouseEventKind::ScrollDown if app.mode() == ModeKind::Picking => {
+                app.move_pick(1);
+                true
+            }
+            MouseEventKind::ScrollUp => {
+                app.scroll_by(-3);
+                true
+            }
+            MouseEventKind::ScrollDown => {
+                app.scroll_by(3);
+                true
+            }
+            _ => false,
+        },
         Event::Paste(text) if app.mode() == ModeKind::Files => {
             app.file_filter.push_str(&text);
             app.file_index = 0;
@@ -576,6 +608,15 @@ pub fn handle_key(
 
     if ctrl && matches!(key.code, KeyCode::Char('c')) {
         app.should_quit = true;
+        return;
+    }
+
+    if key.code == KeyCode::F(1) {
+        app.enter(crate::tui::state::Mode::Help);
+        return;
+    }
+    if key.code == KeyCode::F(2) {
+        app.theme = app.theme.next();
         return;
     }
 
@@ -632,14 +673,18 @@ pub fn handle_key(
     // the view it closes is the case that made the mode itself unusable as a
     // match subject.
     match app.mode() {
+        ModeKind::Home => handle_home_key(app, runtime, tokio, key, ctrl),
         ModeKind::Confirm => handle_confirm_key(app, runtime, tokio, key),
         ModeKind::Palette => handle_palette_key(app, runtime, tokio, key),
+        ModeKind::Help if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) => app.close_mode(),
+        ModeKind::Help => {}
         ModeKind::Settings => handle_settings_key(app, runtime, tokio, key),
         ModeKind::Prompts => handle_prompts_key(app, runtime, tokio, key),
         ModeKind::ProviderSetup => handle_provider_setup_key(app, runtime, tokio, key),
         ModeKind::ConfigRecovery => handle_config_recovery_key(app, runtime, tokio, key),
         ModeKind::Menu => handle_menu_key(app, runtime, tokio, key),
-        ModeKind::Picking => handle_pick_key(app, key),
+        ModeKind::Picking => handle_pick_key(app, runtime, tokio, key),
+        ModeKind::Reader => handle_reader_key(app, key),
         ModeKind::Sessions => handle_sessions_key(app, runtime, key),
         ModeKind::Skills => handle_skills_key(app, key),
         ModeKind::Files => handle_files_key(app, key),
@@ -650,6 +695,55 @@ pub fn handle_key(
         ModeKind::Review => handle_review_key(app, key),
         ModeKind::Jobs => handle_jobs_key(app, runtime, tokio, key),
         ModeKind::Transcript => handle_transcript_key(app, runtime, tokio, key, ctrl),
+    }
+}
+
+fn handle_home_key(
+    app: &mut App,
+    runtime: &UiRuntime,
+    tokio: &tokio::runtime::Handle,
+    key: KeyEvent,
+    ctrl: bool,
+) {
+    match key.code {
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => app.insert_composer("\n"),
+        KeyCode::Enter if app.composer.trim().is_empty() => app.open_selected_session(runtime),
+        KeyCode::Enter => app.submit(runtime, tokio),
+        KeyCode::Tab => app.show_sessions(runtime),
+        KeyCode::Up if app.composer.is_empty() => {
+            app.session_index = app.session_index.saturating_sub(1);
+        }
+        KeyCode::Down if app.composer.is_empty() => {
+            app.session_index = (app.session_index + 1).min(app.sessions.len().saturating_sub(1));
+        }
+        KeyCode::Backspace => app.composer_backspace(),
+        KeyCode::Delete => app.composer_delete(),
+        KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => app.composer_select_left(),
+        KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.composer_select_right()
+        }
+        KeyCode::Left => app.composer_left(),
+        KeyCode::Right => app.composer_right(),
+        KeyCode::Char('a') if ctrl => app.composer_select_all(),
+        KeyCode::Esc if app.composer.is_empty() => {}
+        KeyCode::Char('n') if ctrl => app.new_session(runtime, tokio),
+        KeyCode::Char(':') | KeyCode::Char('/') if app.composer.is_empty() => app.show_palette(),
+        KeyCode::Char('@') if !ctrl => app.begin_files(runtime),
+        KeyCode::Char(c) if !ctrl => app.insert_composer(&c.to_string()),
+        _ => {}
+    }
+}
+
+fn handle_reader_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => app.close_reader(),
+        KeyCode::Up | KeyCode::Char('k') => app.reader_scroll(-1),
+        KeyCode::Down | KeyCode::Char('j') => app.reader_scroll(1),
+        KeyCode::PageUp => app.reader_scroll(-10),
+        KeyCode::PageDown => app.reader_scroll(10),
+        KeyCode::Home => app.reader_to_start(),
+        KeyCode::End => app.reader_to_end(),
+        _ => {}
     }
 }
 
@@ -677,20 +771,69 @@ fn handle_review_key(app: &mut App, key: KeyEvent) {
 /// No `runtime`: selecting a message touches nothing outside the app. The
 /// handlers that *do* reach the engine take one, so the dispatch says which
 /// modes are capable of doing work.
-fn handle_pick_key(app: &mut App, key: KeyEvent) {
+fn handle_pick_key(
+    app: &mut App,
+    runtime: &UiRuntime,
+    tokio: &tokio::runtime::Handle,
+    key: KeyEvent,
+) {
+    if app.history_search_active {
+        match key.code {
+            KeyCode::Esc => app.finish_history_search(),
+            KeyCode::Enter => app.finish_history_search(),
+            KeyCode::Backspace => app.history_search_backspace(),
+            KeyCode::Char(c) if !ctrl(key) => app.history_search_push(&c.to_string()),
+            KeyCode::Up | KeyCode::Char('k') => app.move_pick(-1),
+            KeyCode::Down | KeyCode::Char('j') => app.move_pick(1),
+            _ => {}
+        }
+        return;
+    }
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => app.move_pick(-1),
         KeyCode::Down | KeyCode::Char('j') => app.move_pick(1),
+        KeyCode::Home => app.pick_edge(false),
+        KeyCode::End => app.pick_edge(true),
+        KeyCode::PageUp => app.move_pick(-5),
+        KeyCode::PageDown => app.move_pick(5),
+        KeyCode::Char('[') => app.move_to_user_prompt(-1),
+        KeyCode::Char(']') => app.move_to_user_prompt(1),
+        KeyCode::Char(' ') => perform_pick_shortcut(app, runtime, tokio, ' '),
+        KeyCode::Char('f') => app.begin_history_search(),
+        KeyCode::Tab => {
+            app.cancel_pick();
+            app.show_sessions(runtime);
+        }
+        KeyCode::Char('t') => perform_pick_shortcut(app, runtime, tokio, 't'),
         KeyCode::Enter => {
-            if app.toggle_picked_reasoning() {
-                return;
-            }
             if let Err(err) = app.open_menu() {
-                app.cancel_pick();
-                app.rows.push(Row::Notice { text: err });
+                app.push_row(Row::Notice { text: err });
             }
         }
-        _ => app.cancel_pick(),
+        KeyCode::Char(key) => {
+            perform_pick_shortcut(app, runtime, tokio, key);
+        }
+        KeyCode::Esc => app.cancel_pick(),
+        _ => {}
+    }
+}
+
+fn perform_pick_shortcut(
+    app: &mut App,
+    runtime: &UiRuntime,
+    tokio: &tokio::runtime::Handle,
+    key: char,
+) {
+    if app.open_menu().is_err() {
+        return;
+    }
+    let action = app.menu().and_then(|menu| {
+        menu.actions().iter().copied().find(|action| action.entry().2 == Some(key))
+    });
+    if let Some(action) = action {
+        app.apply_menu(runtime, tokio, action);
+    } else {
+        app.close_menu();
     }
 }
 
@@ -874,7 +1017,7 @@ fn handle_transcript_key(
         return;
     }
     if ctrl && matches!(key.code, KeyCode::Char('a')) {
-        app.composer_cursor = 0;
+        app.composer_select_all();
         return;
     }
     if ctrl && matches!(key.code, KeyCode::Char('e')) {
@@ -897,19 +1040,13 @@ fn handle_transcript_key(
         KeyCode::Backspace => {
             app.composer_backspace();
         }
+        KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => app.composer_select_left(),
+        KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.composer_select_right()
+        }
         KeyCode::Left => app.composer_left(),
         KeyCode::Right => app.composer_right(),
-        KeyCode::Delete => {
-            let cursor = app.composer_cursor.min(app.composer.len());
-            if let Some((offset, _)) = app.composer[cursor..].char_indices().next() {
-                let end = cursor + offset;
-                if let Some((next, _)) = app.composer[end..].char_indices().nth(1) {
-                    app.composer.replace_range(end..end + next, "");
-                } else {
-                    app.composer.truncate(end);
-                }
-            }
-        }
+        KeyCode::Delete => app.composer_delete(),
         KeyCode::Home => {
             let start = app.composer[..app.composer_cursor.min(app.composer.len())]
                 .rfind('\n')
@@ -929,7 +1066,7 @@ fn handle_transcript_key(
             if app.running() {
                 app.interrupt(runtime, tokio);
             } else if let Err(err) = app.begin_pick() {
-                app.rows.push(Row::Notice { text: err });
+                app.push_row(Row::Notice { text: err });
             }
         }
         KeyCode::Tab => app.show_sessions(runtime),
@@ -1688,6 +1825,14 @@ fn handle_menu_key(
         }
         KeyCode::Enter => {
             let action = app.menu().map(MessageMenu::selected);
+            if let Some(action) = action {
+                app.apply_menu(runtime, tokio, action);
+            }
+        }
+        KeyCode::Char(key) => {
+            let action = app.menu().and_then(|menu| {
+                menu.actions().iter().copied().find(|action| action.entry().2 == Some(key))
+            });
             if let Some(action) = action {
                 app.apply_menu(runtime, tokio, action);
             }

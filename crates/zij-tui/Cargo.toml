@@ -34,6 +34,7 @@ zij-vad-sherpa = { workspace = true, optional = true, default-features = false }
 png.workspace = true
 quick-xml.workspace = true
 ratatui = { version = "0.26", features = ["all-widgets"] }
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

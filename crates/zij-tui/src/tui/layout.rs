@@ -29,6 +29,83 @@ pub const COMPOSER_ROWS: u16 = 3;
 /// One row of status text, no border.
 pub const STATUS_ROWS: u16 = 1;
 
+/// Geometry for the Zij history-oriented TUI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesignBands {
+    pub header: Rect,
+    pub body: Rect,
+    pub composer: Rect,
+    pub footer: Rect,
+    pub content: Rect,
+    pub transcript: Rect,
+    pub inspector: Option<Rect>,
+}
+
+/// Builds the shared history layout. Selection owns the side inspector only
+/// when both dimensions can show a useful transcript and action list.
+#[must_use]
+pub fn design_bands(area: Rect, composer_rows: u16, selecting: bool) -> DesignBands {
+    let header_height = 1.min(area.height);
+    let footer_height = 1.min(area.height.saturating_sub(header_height));
+    let composer_rows =
+        composer_rows.max(1).min(area.height.saturating_sub(header_height + footer_height));
+    let body_height = area.height.saturating_sub(header_height + footer_height + composer_rows);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_height),
+            Constraint::Length(body_height),
+            Constraint::Length(composer_rows),
+            Constraint::Length(footer_height),
+        ])
+        .split(area);
+    let width = rows[1].width.min(182);
+    let content = Rect {
+        x: rows[1].x + (rows[1].width.saturating_sub(width)) / 2,
+        y: rows[1].y,
+        width,
+        height: rows[1].height,
+    };
+    let pad = if content.width >= 86 { 3 } else { 1 };
+    let content = inset(content, pad, 0);
+    let split = selecting && area.width >= 116 && area.height >= 25;
+    let (transcript, inspector) = if split {
+        let inspector_width = ((u32::from(content.width) * 37 / 100) as u16).clamp(43, 58);
+        let separator = 4.min(content.width.saturating_sub(1));
+        let transcript_width = content.width.saturating_sub(inspector_width + separator);
+        let transcript = Rect { width: transcript_width, ..content };
+        let inspector = Rect {
+            x: content.x + transcript_width + separator,
+            width: content.width.saturating_sub(transcript_width + separator),
+            ..content
+        };
+        (transcript, Some(inspector))
+    } else {
+        (content, None)
+    };
+    DesignBands {
+        header: rows[0],
+        body: rows[1],
+        composer: rows[2],
+        footer: rows[3],
+        content,
+        transcript,
+        inspector,
+    }
+}
+
+/// The target editor height for a terminal, before clipping to available rows.
+#[must_use]
+pub const fn design_composer_rows(height: u16) -> u16 {
+    if height >= 32 {
+        5
+    } else if height >= 19 {
+        3
+    } else {
+        1
+    }
+}
+
 /// Below this, a dialog has no room to be a dialog.
 ///
 /// A two-column terminal is not a layout problem to solve, it is a terminal
@@ -368,5 +445,57 @@ mod tests {
         // wrapping around in `u16`.
         let gone = inset(area, 100, 100);
         assert_eq!((gone.width, gone.height), (0, 0));
+    }
+
+    #[test]
+    fn redesign_geometry_matches_all_reference_viewports_and_selection_threshold() {
+        let sizes = [
+            (30, 14),
+            (36, 20),
+            (56, 18),
+            (80, 24),
+            (100, 30),
+            (115, 36),
+            (116, 24),
+            (116, 25),
+            (120, 36),
+            (160, 47),
+        ];
+        for (width, height) in sizes {
+            for selecting in [false, true] {
+                let area = Rect { x: 0, y: 0, width, height };
+                let bands = design_bands(area, design_composer_rows(height), selecting);
+                for (name, rect) in [
+                    ("header", bands.header),
+                    ("body", bands.body),
+                    ("composer", bands.composer),
+                    ("footer", bands.footer),
+                    ("content", bands.content),
+                    ("transcript", bands.transcript),
+                ] {
+                    assert!(
+                        rect.x + rect.width <= width && rect.y + rect.height <= height,
+                        "{name} escaped {width}x{height}: {rect:?}"
+                    );
+                }
+                assert_eq!(
+                    bands.inspector.is_some(),
+                    selecting && width >= 116 && height >= 25,
+                    "wrong inspector threshold at {width}x{height}"
+                );
+                assert_eq!(bands.header.height, 1);
+                assert_eq!(bands.footer.height, 1);
+                assert_eq!(
+                    bands.composer.height,
+                    design_composer_rows(height).min(height.saturating_sub(2))
+                );
+                assert!(bands.content.width <= 182);
+                if let Some(inspector) = bands.inspector {
+                    assert!((43..=58).contains(&inspector.width));
+                    assert!(bands.transcript.width > 0);
+                    assert_eq!(inspector.x - (bands.transcript.x + bands.transcript.width), 4);
+                }
+            }
+        }
     }
 }

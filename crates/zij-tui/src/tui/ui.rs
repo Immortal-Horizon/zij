@@ -1,6 +1,6 @@
 //! Rendering. The transcript is a scrolling view over `App::rows`.
 
-use crate::tui::layout::{Bands, footer, overlay_area, sized_popup};
+use crate::tui::layout::{design_bands, design_composer_rows, footer, sized_popup};
 use crate::tui::motion;
 use crate::tui::palette::Palette;
 use crate::tui::state::{App, ModeKind, Row};
@@ -12,6 +12,7 @@ use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
 };
 use std::fmt::Write;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_with(frame, app, None)
@@ -26,56 +27,57 @@ pub fn draw_with(frame: &mut Frame, app: &mut App, runtime: Option<&crate::runti
     let area = frame.size();
     let palette = Palette::of(app.theme);
     frame.render_widget(Block::default().style(palette.base()), area);
+    let selecting = app.mode() == ModeKind::Picking;
+    let bands = design_bands(area, design_composer_rows(area.height), selecting);
+    draw_redesign_header(frame, bands.header, app, runtime, &palette);
 
-    // Every rectangle on this frame comes from here. It used to be one
-    // `rows[0..4]` split inline, with the *meaning* of each row living at the
-    // call site — so nothing stopped a caller drawing the transcript into the
-    // status band, and the widths of five dialogs were five separate guesses.
-    let bands = Bands::with_composer(area, app.composer_height(area.width));
-
-    draw_header(frame, bands.header, app, &palette);
-    let panel_mode = matches!(
-        app.mode(),
-        ModeKind::Sessions
-            | ModeKind::Jobs
-            | ModeKind::Skills
-            | ModeKind::Files
-            | ModeKind::Plan
-            | ModeKind::Checkpoints
-    );
-    let split_panel = panel_mode && bands.body.width >= 90;
-    let split_inspector =
-        app.inspector_open && app.mode().types_into_composer() && bands.body.width >= 90;
-    if split_panel || split_inspector {
-        let panel_width = if split_panel { 38 } else { 32 };
-        let columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(48), Constraint::Length(panel_width)])
-            .split(bands.body);
-        draw_transcript(frame, columns[0], app, &palette);
-        if split_panel {
+    if area.width < 30 || area.height < 14 {
+        frame.render_widget(
+            Paragraph::new("Resize to at least 30 × 14 to use Zij")
+                .style(Style::default().fg(palette.muted).bg(palette.bg)),
+            bands.body,
+        );
+    } else if app.mode() == ModeKind::Home {
+        draw_home(frame, bands.body, app, runtime, &palette);
+    } else {
+        let panel_mode = matches!(
+            app.mode(),
+            ModeKind::Sessions
+                | ModeKind::Jobs
+                | ModeKind::Skills
+                | ModeKind::Files
+                | ModeKind::Plan
+                | ModeKind::Checkpoints
+        );
+        let split_panel = panel_mode && bands.content.width >= 90;
+        if let Some(inspector) = bands.inspector {
+            draw_transcript(frame, bands.transcript, app, &palette);
+            draw_selection_inspector(frame, inspector, app, &palette);
+        } else if split_panel {
+            let panel_width = if split_panel { 38 } else { 32 };
+            let columns = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(48), Constraint::Length(panel_width)])
+                .split(bands.content);
+            draw_transcript(frame, columns[0], app, &palette);
             draw_navigation_panel(frame, columns[1], app, &palette);
         } else {
-            draw_inspector(frame, columns[1], app, &palette, false);
-        }
-    } else {
-        draw_transcript(frame, bands.body, app, &palette);
-        if panel_mode {
-            let panel = sized_popup(bands.body, bands.body.height.saturating_sub(2), 8, 30);
-            frame.render_widget(Clear, panel);
-            draw_navigation_panel(frame, panel, app, &palette);
-        } else if app.inspector_open && app.mode().types_into_composer() {
-            let panel = sized_popup(bands.body, bands.body.height.saturating_sub(2), 4, 30);
-            draw_inspector(frame, panel, app, &palette, true);
+            draw_transcript(frame, bands.content, app, &palette);
+            if panel_mode {
+                let panel =
+                    sized_popup(bands.content, bands.content.height.saturating_sub(2), 8, 30);
+                frame.render_widget(Clear, panel);
+                draw_navigation_panel(frame, panel, app, &palette);
+            }
         }
     }
-    draw_composer(frame, bands.composer, app, runtime, &palette);
-    draw_status(frame, bands.status, app, runtime, &palette);
+    draw_redesign_composer(frame, bands.composer, app, runtime, &palette);
+    draw_redesign_footer(frame, bands.footer, app, &palette);
 
     // Modes that replace the shared work surface are drawn last. Sessions, jobs,
     // and skills are handled above as navigation panels, leaving the transcript
     // visible beside them.
-    let whole = overlay_area(&bands, app.mode().is_full_screen());
+    let whole = if app.mode().is_full_screen() { area } else { bands.body };
     match app.mode() {
         ModeKind::Jobs
         | ModeKind::Skills
@@ -88,6 +90,8 @@ pub fn draw_with(frame: &mut Frame, app: &mut App, runtime: Option<&crate::runti
         ModeKind::Output => draw_output(frame, whole, app, &palette),
         ModeKind::Diff => draw_diff(frame, whole, app, &palette),
         ModeKind::Review => draw_review(frame, whole, app, &palette),
+        ModeKind::Reader => draw_reader(frame, whole, app, &palette),
+        ModeKind::Help => draw_help(frame, whole, &palette),
         ModeKind::Palette => draw_command_palette(frame, whole, app, &palette),
         ModeKind::Settings => draw_settings(frame, whole, app, runtime, &palette),
         ModeKind::Prompts => draw_prompts(frame, whole, app, &palette),
@@ -103,7 +107,7 @@ pub fn draw_with(frame: &mut Frame, app: &mut App, runtime: Option<&crate::runti
                 draw_confirm(frame, whole, confirm, &palette);
             }
         }
-        ModeKind::Transcript | ModeKind::Picking => {}
+        ModeKind::Home | ModeKind::Transcript | ModeKind::Picking => {}
     }
 
     // Above every mode, in this order. These are the only two things that can be
@@ -116,6 +120,882 @@ pub fn draw_with(frame: &mut Frame, app: &mut App, runtime: Option<&crate::runti
     }
     if let Some(question) = &app.question {
         draw_question(frame, area, question, &palette);
+    }
+}
+
+fn draw_redesign_header(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    runtime: Option<&crate::runtime::UiRuntime>,
+    palette: &Palette,
+) {
+    frame.render_widget(Block::default().style(Style::default().bg(palette.bar)), area);
+    let workspace = runtime.map(|runtime| workspace_label(&runtime.cwd)).unwrap_or_else(|| {
+        std::env::current_dir().map_or_else(|_| "workspace".into(), |path| workspace_label(&path))
+    });
+    let workspace = safe_terminal_text(&workspace);
+    let branch = runtime
+        .and_then(|runtime| git_branch(&runtime.cwd))
+        .map(|branch| safe_terminal_text(&branch));
+    let mut spans = vec![
+        Span::styled(" zij_ ", Style::default().fg(palette.aqua).add_modifier(Modifier::BOLD)),
+        Span::styled("│ ", Style::default().fg(palette.rail)),
+        Span::styled(workspace, Style::default().fg(palette.strong).add_modifier(Modifier::BOLD)),
+    ];
+    if let Some(branch) = branch {
+        spans.push(Span::styled("  git:", Style::default().fg(palette.muted)));
+        spans.push(Span::styled(branch, Style::default().fg(palette.aqua)));
+    }
+    if let Some(title) = app
+        .session_id
+        .as_deref()
+        .and_then(|id| app.sessions.iter().find(|session| session.id == id))
+        .and_then(|session| session.title.as_deref())
+        && !title.is_empty()
+    {
+        spans.push(Span::styled("  /  ", Style::default().fg(palette.rail)));
+        spans.push(Span::styled(
+            safe_terminal_text(title),
+            Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let controls = format!("{version}   F2 {}   F1 Help", app.theme.label());
+    let used = spans
+        .iter()
+        .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+        .sum::<usize>();
+    let controls_width = unicode_width::UnicodeWidthStr::width(controls.as_str());
+    let gap = (area.width as usize).saturating_sub(used + controls_width + 1);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.push(Span::styled(version, Style::default().fg(palette.muted)));
+    spans.push(Span::raw("   "));
+    spans
+        .push(Span::styled("F2", Style::default().fg(palette.accent).add_modifier(Modifier::BOLD)));
+    spans.push(Span::styled(
+        format!(" {}   ", app.theme.label()),
+        Style::default().fg(palette.text),
+    ));
+    spans
+        .push(Span::styled("F1", Style::default().fg(palette.accent).add_modifier(Modifier::BOLD)));
+    spans.push(Span::styled(" Help", Style::default().fg(palette.text)));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(palette.bar)),
+        area,
+    );
+}
+
+fn workspace_label(path: &std::path::Path) -> String {
+    let display = path.to_string_lossy().replace('\\', "/");
+    if display.chars().count() <= 34 {
+        return display;
+    }
+    let parts: Vec<&str> = display.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [] => display,
+        [last] => format!("…/{last}"),
+        _ => format!("…/{}/{}", parts[parts.len() - 2], parts[parts.len() - 1]),
+    }
+}
+
+fn git_branch(workspace: &std::path::Path) -> Option<String> {
+    let dot_git = workspace.join(".git");
+    let head = if dot_git.is_dir() {
+        dot_git.join("HEAD")
+    } else {
+        let pointer = std::fs::read_to_string(dot_git).ok()?;
+        let target = pointer.trim().strip_prefix("gitdir:")?.trim();
+        let target = std::path::PathBuf::from(target);
+        let target = if target.is_absolute() { target } else { workspace.join(target) };
+        target.join("HEAD")
+    };
+    let value = std::fs::read_to_string(head).ok()?;
+    let branch = value.trim().strip_prefix("ref: refs/heads/")?;
+    (!branch.is_empty()).then(|| branch.to_owned())
+}
+
+fn draw_home(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    _runtime: Option<&crate::runtime::UiRuntime>,
+    palette: &Palette,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let recent_count = if area.height >= 24 {
+        3
+    } else if area.height >= 17 {
+        2
+    } else {
+        1
+    };
+    let visible = app.sessions.len().min(recent_count);
+    let first = app.session_index.saturating_sub(visible.saturating_sub(1));
+    let list_rows = visible as u16 + u16::from(!app.sessions.is_empty());
+    let art_height = area.height.saturating_sub(list_rows + 2);
+    let wide = area.width >= 75 && art_height >= 10;
+    let stacked = !wide && area.width >= 34 && art_height >= 18;
+    let wordmark_width = if wide { 30 } else { 0 };
+    let mark_rows = if stacked { 8 } else { 0 };
+    let wave_height = art_height.saturating_sub(mark_rows);
+    let wave_width = (area.width as usize).saturating_sub(wordmark_width + usize::from(wide) * 4);
+    if let Some(wave) = crate::tui::art::wave(app.theme, wave_width, wave_height as usize) {
+        let wave_cols = wave
+            .iter()
+            .map(|line| line.spans.iter().map(|span| span.content.width()).sum::<usize>())
+            .max()
+            .unwrap_or(0)
+            .min(area.width as usize);
+        let x = if wide {
+            area.x + wordmark_width as u16 + 4
+        } else {
+            area.x + (area.width.saturating_sub(wave_cols as u16) / 2)
+        };
+        let art_y = area.y + mark_rows;
+        let y = art_y + wave_height.saturating_sub(wave.len() as u16) / 2;
+        let wave_area = Rect { x, y, width: area.x + area.width - x, height: wave.len() as u16 };
+        frame.render_widget(Paragraph::new(wave).style(Style::default().bg(palette.bg)), wave_area);
+        if wide {
+            let mark = crate::tui::art::wordmark(app.theme);
+            let mark_area = Rect {
+                x: area.x,
+                y: y + wave_area.height.saturating_sub(7) / 2,
+                width: wordmark_width as u16,
+                height: 7.min(area.height),
+            };
+            frame.render_widget(Paragraph::new(mark), mark_area);
+            if mark_area.y + mark_area.height < area.y + area.height {
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            "Zij Agent",
+                            Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("  v{}", env!("CARGO_PKG_VERSION")),
+                            Style::default().fg(palette.muted),
+                        ),
+                    ])),
+                    Rect {
+                        x: mark_area.x,
+                        y: mark_area.y + mark_area.height,
+                        width: mark_area.width,
+                        height: 1,
+                    },
+                );
+            }
+        } else if stacked {
+            let mark = crate::tui::art::wordmark(app.theme);
+            let mark_area = Rect {
+                x: area.x + area.width.saturating_sub(30) / 2,
+                y: area.y,
+                width: 30.min(area.width),
+                height: 7,
+            };
+            frame.render_widget(Paragraph::new(mark), mark_area);
+        } else {
+            let line = Line::from(vec![
+                Span::styled(
+                    "zij",
+                    Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("_", Style::default().fg(palette.aqua).add_modifier(Modifier::BOLD)),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect {
+                    x: area.x + area.width.saturating_sub(5) / 2,
+                    y: area.y,
+                    width: 5.min(area.width),
+                    height: 1,
+                },
+            );
+        }
+    } else {
+        let y = area.y + art_height / 2;
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    "zij",
+                    Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("_", Style::default().fg(palette.aqua).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("  v{}", env!("CARGO_PKG_VERSION")),
+                    Style::default().fg(palette.muted),
+                ),
+            ])),
+            Rect { x: area.x, y, width: area.width, height: 1 },
+        );
+    }
+
+    let heading_y = area.y + area.height.saturating_sub(list_rows.max(1));
+    if app.sessions.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No recent sessions · start a prompt below")
+                .style(Style::default().fg(palette.muted)),
+            Rect { x: area.x, y: heading_y, width: area.width, height: 1 },
+        );
+        return;
+    }
+    let heading = Line::from(vec![
+        Span::styled(
+            "Recent sessions",
+            Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  ─────────────────────────────  ", Style::default().fg(palette.rail)),
+        Span::styled("Tab", Style::default().fg(palette.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(" All sessions", Style::default().fg(palette.muted)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(heading),
+        Rect { x: area.x, y: heading_y, width: area.width, height: 1 },
+    );
+    for (offset, session) in app.sessions.iter().skip(first).take(visible).enumerate() {
+        let y = heading_y + 1 + offset as u16;
+        let selected = first + offset == app.session_index;
+        let title = session
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or("Untitled session");
+        let title = safe_terminal_text(title);
+        let age = relative_age(session.updated_at);
+        let marker = if selected { "› " } else { "  " };
+        let width = area.width as usize;
+        let age_width = age.width().min(width);
+        let title_limit = width.saturating_sub(age_width + 3);
+        let title = truncate(&title, title_limit);
+        let title_width = title.width();
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(marker, Style::default().fg(palette.accent)),
+                Span::styled(
+                    title,
+                    Style::default()
+                        .fg(if selected { palette.accent } else { palette.text })
+                        .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+                ),
+                Span::raw(" ".repeat(width.saturating_sub(age_width + title_width + 2))),
+                Span::styled(age, Style::default().fg(palette.muted)),
+            ])),
+            Rect { x: area.x, y, width: area.width, height: 1 },
+        );
+    }
+}
+
+fn relative_age(timestamp: i64) -> String {
+    let seconds = if timestamp > 10_000_000_000 { timestamp / 1000 } else { timestamp };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs() as i64);
+    let age = now.saturating_sub(seconds).max(0) as u64;
+    if age < 60 {
+        "now".into()
+    } else if age < 3600 {
+        format!("{}m ago", age / 60)
+    } else if age < 86_400 {
+        format!("{}h ago", age / 3600)
+    } else if age < 2_592_000 {
+        format!("{}d ago", age / 86_400)
+    } else {
+        format!("{}w ago", age / 604_800)
+    }
+}
+
+fn draw_redesign_composer(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    runtime: Option<&crate::runtime::UiRuntime>,
+    palette: &Palette,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let focused = matches!(app.mode(), ModeKind::Home | ModeKind::Transcript);
+    let surface = if focused { palette.input } else { palette.popup };
+    frame.render_widget(Block::default().style(Style::default().bg(surface)), area);
+    let rail = if focused { palette.accent } else { palette.rail };
+    for y in area.y..area.y + area.height {
+        frame.buffer_mut().get_mut(area.x, y).set_symbol("▌").set_fg(rail).set_bg(surface);
+    }
+    let text_x = area.x + 3;
+    let text_width = area.width.saturating_sub(5);
+    let placeholder = if text_width < 36 && app.mode() == ModeKind::Home {
+        "Ask Zij…"
+    } else if app.mode() == ModeKind::Home {
+        "Ask Zij to build, fix, or explain something…"
+    } else if app.mode() == ModeKind::Picking {
+        "Write a follow-up…"
+    } else {
+        "Ask a follow-up…"
+    };
+    let content_height = if area.height >= 3 { area.height - 1 } else { area.height };
+    let selection = app.composer_selection();
+    let lines = if app.composer.is_empty() {
+        vec![Line::from(Span::styled(placeholder, Style::default().fg(palette.muted)))]
+    } else {
+        composer_lines(&app.composer, selection, palette, text_width as usize)
+    };
+    let (cursor_row, cursor_column) =
+        composer_visual_cursor(&app.composer, app.composer_cursor, text_width as usize);
+    let start_row = cursor_row.saturating_sub(content_height.saturating_sub(1) as usize);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((start_row.min(u16::MAX as usize) as u16, 0))
+            .style(Style::default().fg(palette.text).bg(surface)),
+        Rect { x: text_x, y: area.y, width: text_width, height: content_height },
+    );
+    if area.height >= 3 {
+        let agent = app
+            .session_id
+            .as_deref()
+            .and_then(|id| app.sessions.iter().find(|session| session.id == id))
+            .and_then(|session| session.agent_id.as_deref())
+            .unwrap_or("Build");
+        let model = app
+            .session_id
+            .as_deref()
+            .and_then(|id| app.sessions.iter().find(|session| session.id == id))
+            .and_then(|session| session.model_ref.as_deref())
+            .map(str::to_owned)
+            .or_else(|| app.configured_model.clone())
+            .unwrap_or_else(|| "configured model".to_owned());
+        let info =
+            if area.width >= 42 { format!("{agent}  ·  {model}") } else { agent.to_owned() };
+        let info_width = info.width();
+        let right = if focused {
+            if app.composer.is_empty() { "/ Commands" } else { "Enter Send" }
+        } else {
+            "Esc Compose"
+        };
+        let right_width = right.width().min(area.width as usize);
+        let y = area.y + area.height - 1;
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(info, Style::default().fg(palette.aqua).add_modifier(Modifier::BOLD)),
+                Span::styled("  ·  ", Style::default().fg(palette.rail)),
+                Span::styled("@ Files", Style::default().fg(palette.text)),
+                Span::raw(" ".repeat(
+                    (area.width as usize).saturating_sub(right_width + 3 + info_width + 7),
+                )),
+                Span::styled(right, Style::default().fg(palette.accent)),
+            ]))
+            .style(Style::default().bg(surface)),
+            Rect { x: area.x + 2, y, width: area.width.saturating_sub(2), height: 1 },
+        );
+    }
+    if focused && app.composer_cursor <= app.composer.len() && area.height >= 2 {
+        let y = area.y
+            + cursor_row.saturating_sub(start_row).min(content_height.saturating_sub(1) as usize)
+                as u16;
+        let x = text_x + cursor_column.min(text_width.saturating_sub(1) as usize) as u16;
+        if x < area.x + area.width && y < area.y + content_height {
+            frame.set_cursor(x, y);
+        }
+    }
+    let _ = runtime;
+}
+
+fn composer_visual_cursor(text: &str, cursor: usize, width: usize) -> (usize, usize) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let width = width.max(1);
+    let mut row = 0usize;
+    let mut column = 0usize;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        if index >= cursor {
+            break;
+        }
+        if grapheme == "\n" {
+            row += 1;
+            column = 0;
+            continue;
+        }
+        let grapheme_width = grapheme.width().min(width);
+        if column > 0 && column + grapheme_width > width {
+            row += 1;
+            column = 0;
+        }
+        column += grapheme_width;
+    }
+    if column >= width { (row + 1, 0) } else { (row, column) }
+}
+
+fn composer_lines(
+    text: &str,
+    selection: Option<(usize, usize)>,
+    palette: &Palette,
+    width: usize,
+) -> Vec<Line<'static>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let (selection_start, selection_end) = selection.unwrap_or((0, 0));
+    let mut spans = Vec::new();
+    let mut segment = String::new();
+    let mut segment_selected = false;
+    let mut has_segment = false;
+    let mut column = 0usize;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        let grapheme_end = index + grapheme.len();
+        if grapheme == "\n" {
+            flush_composer_segment(
+                &mut spans,
+                &mut segment,
+                segment_selected,
+                has_segment,
+                palette,
+            );
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            has_segment = false;
+            column = 0;
+            continue;
+        }
+        let grapheme_width = grapheme.width().min(width);
+        if column > 0 && column + grapheme_width > width {
+            flush_composer_segment(
+                &mut spans,
+                &mut segment,
+                segment_selected,
+                has_segment,
+                palette,
+            );
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            has_segment = false;
+            column = 0;
+        }
+        let selected = index < selection_end && grapheme_end > selection_start;
+        if has_segment && selected != segment_selected {
+            flush_composer_segment(&mut spans, &mut segment, segment_selected, true, palette);
+        }
+        segment_selected = selected;
+        has_segment = true;
+        segment.push_str(&safe_terminal_text(grapheme));
+        column += grapheme_width;
+    }
+    flush_composer_segment(&mut spans, &mut segment, segment_selected, has_segment, palette);
+    lines.push(Line::from(spans));
+    lines
+}
+
+fn flush_composer_segment(
+    spans: &mut Vec<Span<'static>>,
+    segment: &mut String,
+    selected: bool,
+    has_segment: bool,
+    palette: &Palette,
+) {
+    if !has_segment {
+        return;
+    }
+    let text = std::mem::take(segment);
+    spans.push(if selected {
+        Span::styled(text, Style::default().bg(palette.picked).fg(palette.strong))
+    } else {
+        Span::raw(text)
+    });
+}
+
+fn draw_redesign_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+    if area.is_empty() {
+        return;
+    }
+    frame.render_widget(Block::default().style(Style::default().bg(palette.bar)), area);
+    let mut hints = if app.history_search_active {
+        format!("Find: {}▏   Enter Done   Esc Cancel", safe_terminal_text(&app.history_search))
+    } else if app.mode() == ModeKind::Home {
+        if app.composer.is_empty() {
+            if area.width < 52 {
+                "↑↓ Sessions · Enter Resume · Ctrl+C Quit".to_owned()
+            } else {
+                "Enter Resume   ↑↓ Select   / Commands   Tab Sessions   Ctrl+N New".to_owned()
+            }
+        } else {
+            if area.width < 52 {
+                "Enter Send · Shift+Enter Newline · Ctrl+C Quit".to_owned()
+            } else {
+                "Enter Send   Shift+Enter Newline   @ Files   Tab Sessions   Ctrl+C Quit".to_owned()
+            }
+        }
+    } else if app.mode() == ModeKind::Picking {
+        if area.width < 52 {
+            "↑↓ Move · Enter Actions · Esc Type · f Find".to_owned()
+        } else {
+            "↑↓ Move   Enter Actions   Esc Type   Space Inspect   f Find   Tab Sessions".to_owned()
+        }
+    } else if app.running() {
+        if area.width < 52 {
+            "Enter Queue · Esc Stop · Ctrl+C Quit".to_owned()
+        } else {
+            "Enter Queue   Esc Interrupt   Shift+Enter Newline   @ Files   Ctrl+C Quit".to_owned()
+        }
+    } else {
+        if area.width < 52 {
+            "Enter Send · Esc Select · Ctrl+C Quit".to_owned()
+        } else {
+            "Enter Send   Esc Select   Shift+Enter Newline   @ Files   Tab Sessions   Ctrl+C Quit"
+                .to_owned()
+        }
+    };
+    if app.undo_available() {
+        hints = format!("/undo available   {hints}");
+    }
+    let available = area.width as usize;
+    let status = safe_terminal_text(&app.status);
+    if status.is_empty() {
+        frame.render_widget(
+            Paragraph::new(hints).style(Style::default().fg(palette.muted).bg(palette.bar)),
+            area,
+        );
+        return;
+    }
+    let status_budget = (available / 3).clamp(8, 32).min(available);
+    let status = truncate(&status, status_budget);
+    let status_width = status.width().min(available);
+    let hint_width = available.saturating_sub(status_width + 3);
+    let hints = truncate(&hints, hint_width);
+    let color = if app.status_is_notice { palette.warn } else { palette.muted };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(status, Style::default().fg(color)),
+            Span::styled(" · ", Style::default().fg(palette.rail)),
+            Span::styled(hints, Style::default().fg(palette.muted)),
+        ]))
+        .style(Style::default().bg(palette.bar)),
+        area,
+    );
+}
+
+fn draw_selection_inspector(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+    if area.is_empty() {
+        return;
+    }
+    let selected = app.pick_at().and_then(|index| app.rows.get(index));
+    let Some(row) = selected else { return };
+    let (title, status, details) = match row {
+        Row::User { text, .. } => ("User message", "", text.as_str()),
+        Row::Assistant { text, .. } => ("Zij response", "", text.as_str()),
+        Row::Reasoning { text, expanded, .. } => {
+            ("Reasoning", if *expanded { "expanded" } else { "collapsed" }, text.as_str())
+        }
+        Row::Tool { name, status, detail, diff, diff_path, .. } => (
+            name.as_str(),
+            status.as_str(),
+            diff.as_deref().unwrap_or_else(|| {
+                if detail.is_empty() { diff_path.as_deref().unwrap_or("") } else { detail.as_str() }
+            }),
+        ),
+        Row::Step { text, .. } => ("Usage", "", text.as_str()),
+        Row::Notice { text } => ("Notice", "", text.as_str()),
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "Selection",
+                Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" ".repeat(area.width.saturating_sub(13) as usize)),
+            Span::styled(
+                format!("{} / {}", app.pick_at().unwrap_or(0) + 1, app.rows.len()),
+                Style::default().fg(palette.accent),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            safe_terminal_text(title),
+            Style::default().fg(palette.lilac).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            status,
+            Style::default().fg(if status == "failed" || status == "error" {
+                palette.danger
+            } else {
+                palette.ok
+            }),
+        )),
+        Line::from(""),
+    ];
+    let mut lines = lines;
+    lines.extend(safe_terminal_text(details).lines().map(|line| Line::from(line.to_owned())));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Actions",
+        Style::default().fg(palette.strong).add_modifier(Modifier::BOLD),
+    )));
+    lines.extend(app.selected_actions().into_iter().map(|action| {
+        let (label, _, shortcut) = action.entry();
+        Line::from(vec![
+            Span::styled(
+                shortcut.map_or_else(|| "   ".to_owned(), |key| format!("{key}  ")),
+                Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(label, Style::default().fg(palette.text)),
+        ])
+    }));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().fg(palette.text).bg(palette.bg)),
+        area,
+    );
+}
+
+fn draw_reader(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+    let Some((title, body)) = app.reader_content() else { return };
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.accent))
+        .title(format!(" {} · recorded history ", safe_terminal_text(&title)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let text = safe_terminal_text(&body);
+    let lines = text.lines().map(|line| Line::from(line.to_owned())).collect::<Vec<_>>();
+    let max_scroll =
+        wrapped_height(&lines, inner.width as usize).saturating_sub(inner.height as usize);
+    let scroll = app.reader_scroll_offset().min(max_scroll);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .scroll((scroll.min(u16::MAX as usize) as u16, 0))
+            .style(Style::default().fg(palette.text)),
+        inner,
+    );
+    let hint = Line::from(Span::styled(
+        "↑↓ Scroll  Home/End  Esc Back",
+        Style::default().fg(palette.muted),
+    ));
+    frame.render_widget(
+        Paragraph::new(hint).alignment(ratatui::layout::Alignment::Right),
+        footer(area, 1),
+    );
+}
+
+fn draw_help(frame: &mut Frame, area: Rect, palette: &Palette) {
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.accent))
+        .title(" Zij · keyboard guide ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let entries = [
+        ("Compose", "Enter sends · Shift+Enter inserts a line · @ adds files · / opens commands"),
+        ("Sessions", "Tab opens sessions · Ctrl+N creates a session · Ctrl+C quits"),
+        ("History", "Esc selects every transcript item · ↑/↓ or k/j moves · Home/End jumps"),
+        ("Inspect", "Space reads recorded content · Enter opens available actions · f searches"),
+        ("Selected item", "c copies · q quotes into the draft · e reuses a user message"),
+        ("Files", "File diffs and tool output show only data recorded by the completed run"),
+        ("Theme", "F2 cycles configured terminal palettes · F1 or Esc closes this guide"),
+    ];
+    let lines = entries
+        .into_iter()
+        .flat_map(|(heading, detail)| {
+            [
+                Line::from(Span::styled(
+                    heading,
+                    Style::default().fg(palette.aqua).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(detail, Style::default().fg(palette.text))),
+                Line::from(""),
+            ]
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn safe_terminal_text(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\u{1b}' => result.push('␛'),
+            '\n' | '\t' => result.push(character),
+            character if character.is_control() => result.push('�'),
+            character => result.push(character),
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod redesign_tests {
+    use super::{
+        composer_visual_cursor, draw_with, format_duration, render_row_lines, tool_result_metadata,
+        tool_target,
+    };
+    use crate::settings::Settings;
+    use crate::theme::Theme;
+    use crate::tui::state::{App, Mode, Row};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn sample_app(theme: Theme) -> App {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut app = App::from_parts(
+            runtime.handle().clone(),
+            Settings { theme, ..Settings::default() },
+            Vec::new(),
+            None,
+            false,
+            Vec::new(),
+            None,
+        );
+        let rows = vec![
+            Row::User { id: "user-1".into(), text: "Please inspect this small example.".into() },
+            Row::Tool {
+                id: "tool-1".into(),
+                name: "read".into(),
+                status: "completed".into(),
+                detail: "src/main.rs · 12 lines".into(),
+                failed: false,
+                diff: None,
+                diff_path: None,
+                diff_before: None,
+                diff_after: None,
+                review_changes: Vec::new(),
+                input: Some("{\"path\":\"src/main.rs\"}".into()),
+            },
+            Row::Assistant {
+                id: "assistant-1".into(),
+                text: "The file defines the entry point.".into(),
+            },
+        ];
+        for row in rows {
+            app.push_row(row);
+        }
+        app.session_id = Some("fixture-session".into());
+        app.mode = Mode::Home;
+        app
+    }
+
+    fn snapshot(terminal: &Terminal<TestBackend>) -> String {
+        terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn reference_viewports_render_in_both_themes_and_selection_states() {
+        let sizes = [
+            (30, 14),
+            (36, 20),
+            (56, 18),
+            (80, 24),
+            (100, 30),
+            (115, 36),
+            (116, 24),
+            (116, 25),
+            (120, 36),
+            (160, 47),
+        ];
+        for theme in [Theme::Dark, Theme::Light] {
+            for (width, height) in sizes {
+                let mut app = sample_app(theme);
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|frame| draw_with(frame, &mut app, None)).unwrap();
+                let home = snapshot(&terminal);
+                assert!(home.contains("zij_"), "header missing at {width}x{height}");
+                assert!(
+                    home.contains("No recent sessions"),
+                    "empty Home invented a session at {width}x{height}"
+                );
+                app.begin_pick().unwrap();
+                app.move_pick(-1);
+                terminal.draw(|frame| draw_with(frame, &mut app, None)).unwrap();
+                let screen = snapshot(&terminal);
+                assert_eq!(app.pick_at(), Some(1));
+                assert!(screen.contains("▌"), "selected row has no marker at {width}x{height}");
+                assert!(screen.contains("src/main.rs"), "tool target missing at {width}x{height}");
+                assert!(
+                    screen.contains("Selection") == (width >= 116 && height >= 25),
+                    "selection inspector threshold wrong at {width}x{height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn home_scrolls_recent_session_selection_into_view() {
+        let mut app = sample_app(Theme::Dark);
+        app.sessions = (0..5)
+            .map(|index| zij_client::protocol::SessionSummary {
+                id: format!("session-{index}"),
+                title: Some(format!("Recent project {index}")),
+                ..zij_client::protocol::SessionSummary::default()
+            })
+            .collect();
+        app.session_index = 4;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw_with(frame, &mut app, None)).unwrap();
+        assert!(snapshot(&terminal).contains("Recent project 4"));
+    }
+
+    #[test]
+    fn composer_cursor_uses_wrapped_display_rows_and_unicode_cell_width() {
+        assert_eq!(composer_visual_cursor("abcdef", 5, 4), (1, 1));
+        assert_eq!(composer_visual_cursor("ab\n界x", 6, 4), (1, 2));
+        assert_eq!(composer_visual_cursor("界a", "界a".len(), 3), (1, 0));
+    }
+
+    #[test]
+    fn tool_rows_use_recorded_targets_results_and_live_duration() {
+        assert_eq!(
+            tool_target("read", Some(r#"{"path":"src/lib.rs"}"#), None).as_deref(),
+            Some("src/lib.rs")
+        );
+        assert_eq!(
+            tool_target("shell", Some(r#"{"command":"cargo test --workspace"}"#), None).as_deref(),
+            Some("cargo test --workspace")
+        );
+        assert_eq!(
+            tool_result_metadata("read", "completed", "one\ntwo\n", false, None),
+            Some("2 lines".into())
+        );
+        assert_eq!(
+            tool_result_metadata(
+                "edit",
+                "completed",
+                "updated",
+                false,
+                Some("--- old\n+++ new\n-old\n+new\n")
+            ),
+            Some("+1 -1".into())
+        );
+        assert_eq!(tool_result_metadata("shell", "running", "", false, None), None);
+        assert_eq!(
+            tool_result_metadata("shell", "failed", "permission denied", true, None),
+            Some("permission denied".into())
+        );
+        assert_eq!(format_duration(42), "42ms");
+        assert_eq!(format_duration(1_800), "1.8s");
+
+        let palette = crate::tui::palette::Palette::of(Theme::Dark);
+        let row = Row::Tool {
+            id: "tool:read-1".into(),
+            name: "read".into(),
+            status: "completed".into(),
+            detail: "one\ntwo".into(),
+            failed: false,
+            diff: None,
+            diff_path: Some("src/lib.rs".into()),
+            diff_before: None,
+            diff_after: None,
+            review_changes: Vec::new(),
+            input: Some(r#"{"path":"src/lib.rs"}"#.into()),
+        };
+        let row_text = |columns, duration| {
+            render_row_lines(&row, &palette, columns, columns, duration)
+                .0
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+                .collect::<String>()
+        };
+        assert!(!row_text(43, Some(1_800)).contains("2 lines"));
+        assert!(row_text(44, None).contains("2 lines"));
+        assert!(!row_text(63, Some(1_800)).contains("1.8s"));
+        assert!(row_text(64, Some(1_800)).contains("1.8s"));
     }
 }
 
@@ -308,336 +1188,51 @@ fn draw_confirm(
 ///
 /// One session gets the plain header it always had. A tab bar of one is chrome
 /// with nothing to do, and the title already says where you are.
-fn draw_header(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
-    const BRAND: &str = " zij ";
-    let brand = Span::styled(
-        BRAND.to_string(),
-        Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
-    );
-
-    if app.sessions.len() < 2 {
-        let session = app.session_id.clone().unwrap_or_else(|| "no session".into());
-        let title = app
-            .session_id
-            .as_ref()
-            .and_then(|id| app.sessions.iter().find(|s| &s.id == id))
-            .and_then(|s| s.title.clone())
-            .unwrap_or_default();
-        let left = format!("{BRAND} {}", short(&session));
-        let right = if title.is_empty() { String::new() } else { format!(" {title}") };
-        let width = area.width as usize;
-        let gap = width.saturating_sub(left.chars().count() + right.chars().count() + 2);
-        let line = Line::from(vec![
-            Span::styled(left, Style::default().fg(palette.accent).add_modifier(Modifier::BOLD)),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(right, Style::default().fg(palette.muted)),
-        ]);
-        frame.render_widget(Paragraph::new(line).style(palette.base()), Rect { height: 1, ..area });
-        draw_session_context(frame, area, app, palette);
-        return;
-    }
-
-    // The strip exists for one reason: the event filter drops everything for a
-    // session you are not in, so a turn you left running is otherwise invisible.
-    // There is no way to know you left one.
-    let width = area.width as usize;
-    let mut spans = vec![brand];
-    let mut used = BRAND.chars().count();
-
-    let current = app.session_id.as_deref().and_then(|id| app.sessions.iter().find(|s| s.id == id));
-
-    // The open session goes first and in full. It is the one you have to be able
-    // to read at any width; the others are context, and context is what gets
-    // truncated when the terminal is narrow.
-    if let Some(session) = current {
-        let cell = tab_cell(session, app);
-        let take = (width.saturating_sub(used)).min(cell.chars().count());
-        if take >= 2 {
-            used += push_tab(&mut spans, &truncate(&cell, take), true, palette);
-        }
-    }
-
-    let mut hidden = 0usize;
-    // Room for the "+N more" is reserved *before* the tabs are laid out, so a
-    // terminal too narrow for both drops the notice rather than a tab. It is
-    // nine columns at its widest; eleven leaves room for the number to grow.
-    const MORE: usize = 11;
-    let room = width.saturating_sub(MORE);
-    for session in &app.sessions {
-        if current.is_some_and(|open| open.id == session.id) {
-            continue;
-        }
-        let cell = tab_cell(session, app);
-        if used + cell.chars().count() < room {
-            used += push_tab(&mut spans, &cell, false, palette) + 1;
-        } else {
-            hidden += 1;
-        }
-    }
-
-    if hidden > 0 {
-        spans.push(Span::styled(format!("+{hidden} more "), Style::default().fg(palette.border)));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(palette.base()),
-        Rect { height: 1, ..area },
-    );
-    draw_session_context(frame, area, app, palette);
-}
-
-fn draw_session_context(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
-    if area.height < 2 {
-        return;
-    }
-    let session = app
-        .session_id
-        .as_deref()
-        .and_then(|id| app.sessions.iter().find(|session| session.id == id));
-    let agent = session.and_then(|session| session.agent_id.as_deref()).unwrap_or("default agent");
-    let model = session.and_then(|session| session.model_ref.as_deref()).unwrap_or("default model");
-    let state = if app.running() { "working" } else { "ready" };
-    let details = truncate(&format!(" {agent} · {model} · {state}"), area.width as usize);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(details, Style::default().fg(palette.muted))))
-            .style(palette.base()),
-        Rect { y: area.y + 1, height: 1, ..area },
-    );
-}
-
-fn draw_inspector(frame: &mut Frame, area: Rect, app: &App, palette: &Palette, overlay: bool) {
-    let borders = if overlay { Borders::ALL } else { Borders::LEFT };
-    let block = Block::default()
-        .borders(borders)
-        .border_style(Style::default().fg(palette.border))
-        .title_style(Style::default().fg(palette.muted))
-        .title(" activity ");
-    let inner = block.inner(area);
-    if overlay {
-        frame.render_widget(Clear, area);
-    }
-    frame.render_widget(block, area);
-
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
-        if app.running() { "Turn · working" } else { "Turn · ready" },
-        Style::default()
-            .fg(if app.running() { palette.warn } else { palette.ok })
-            .add_modifier(Modifier::BOLD),
-    )));
-    if app.running() {
-        let elapsed = app.running_for(std::time::Instant::now());
-        lines.push(Line::from(Span::styled(
-            format!("  {} elapsed", elapsed_text(elapsed)),
-            Style::default().fg(palette.muted),
-        )));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Current operation",
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    let active_tool = app.rows.iter().rev().find_map(|row| {
-        if let Row::Tool { name, status, detail, .. } = row {
-            (status == "running").then_some((name, detail))
-        } else {
-            None
-        }
-    });
-    if let Some((name, detail)) = active_tool {
-        lines.push(Line::from(Span::styled(
-            format!("  {}", truncate(name, inner.width.saturating_sub(3) as usize)),
-            Style::default().fg(palette.warn),
-        )));
-        if !detail.is_empty() {
-            lines.push(Line::from(Span::styled(
-                format!("  {}", truncate(detail, inner.width.saturating_sub(3) as usize)),
-                Style::default().fg(palette.muted),
-            )));
-        }
-    } else {
-        lines.push(Line::from(Span::styled(
-            if app.running() { "  Waiting for next action" } else { "  Idle" },
-            Style::default().fg(palette.muted),
-        )));
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Recent activity",
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    let recent_tools: Vec<_> = app
-        .rows
-        .iter()
-        .rev()
-        .filter_map(|row| {
-            if let Row::Tool { name, status, failed, .. } = row {
-                Some((name, status, failed))
-            } else {
-                None
-            }
-        })
-        .take(5)
-        .collect();
-    if recent_tools.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  No tool calls yet",
-            Style::default().fg(palette.muted),
-        )));
-    } else {
-        for (name, status, failed) in recent_tools.iter().rev() {
-            let color = if **failed {
-                palette.danger
-            } else if status.as_str() == "completed" {
-                palette.ok
-            } else {
-                palette.warn
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    if **failed {
-                        "× "
-                    } else if status.as_str() == "completed" {
-                        "✓ "
-                    } else {
-                        "· "
-                    },
-                    Style::default().fg(color),
-                ),
-                Span::styled(
-                    truncate(name, inner.width.saturating_sub(4) as usize),
-                    Style::default().fg(palette.text),
-                ),
-            ]));
-        }
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Changed files",
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    let mut files = Vec::new();
-    for row in app.rows.iter().rev() {
-        if let Row::Tool { diff_path: Some(path), .. } = row {
-            if !files.iter().any(|existing: &String| existing == path) {
-                files.push(path.clone());
-            }
-            if files.len() == 4 {
-                break;
-            }
-        }
-    }
-    if files.is_empty() {
-        lines.push(Line::from(Span::styled("  No edits yet", Style::default().fg(palette.muted))));
-    } else {
-        for path in files.iter().rev() {
-            lines.push(Line::from(Span::styled(
-                format!("  {}", truncate(path, inner.width.saturating_sub(3) as usize)),
-                Style::default().fg(palette.text),
-            )));
-        }
-    }
-
-    if !app.jobs.is_empty() {
-        lines.push(Line::from(""));
-        let active = app.jobs.iter().filter(|job| job.running()).count();
-        lines.push(Line::from(Span::styled(
-            "Background jobs",
-            Style::default().add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("  {active} running · {} total", app.jobs.len()),
-            Style::default().fg(if active > 0 { palette.warn } else { palette.muted }),
-        )));
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Session usage",
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    for line in app.spent.summary().split(" · ") {
-        lines.push(Line::from(Span::styled(
-            format!("  {line}"),
-            Style::default().fg(palette.muted),
-        )));
-    }
-
-    let content = Paragraph::new(lines).style(palette.base()).wrap(Wrap { trim: true });
-    frame.render_widget(content, inner);
-}
-
-fn elapsed_text(duration: std::time::Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds >= 60 {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{seconds}s")
-    }
-}
-
-/// ` title `, plus a marker when the session has a turn in flight.
-///
-/// The marker marks a real state — it is read from the running set, not drawn by
-/// habit — and it is the only glyph in the strip, so a `●` on screen means
-/// something is actually working.
-fn tab_cell(session: &zij_client::protocol::SessionSummary, app: &App) -> String {
-    let name = session
-        .title
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| short(&session.id));
-    if app.is_running(&session.id) { format!(" {name} ● ") } else { format!(" {name} ") }
-}
-
-/// Returns the width it used.
-fn push_tab(spans: &mut Vec<Span<'static>>, cell: &str, open: bool, palette: &Palette) -> usize {
-    let style = if open {
-        Style::default().fg(palette.accent).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(palette.muted)
-    };
-    let len = cell.chars().count();
-    spans.push(Span::styled(cell.to_string(), style));
-    len
-}
-
 /// Cuts to `limit` columns, ending in `…` when anything was removed.
 fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
+    if text.width() <= limit {
         return text.to_string();
     }
-    if limit <= 1 {
-        return " ".repeat(limit);
+    if limit == 0 {
+        return String::new();
     }
-    let cut: String = text.chars().take(limit - 1).collect();
-    format!("{cut} ")
+    let target = limit.saturating_sub(1);
+    let mut cut = String::new();
+    let mut used = 0;
+    for character in text.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if used + width > target {
+            break;
+        }
+        cut.push(character);
+        used += width;
+    }
+    cut.push('…');
+    cut
 }
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) {
-    let outer = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(if app.pick_at().is_some() {
-            palette.accent
-        } else {
-            palette.border
-        }))
-        .title_style(Style::default().fg(palette.muted))
-        .title(if app.pick_at().is_some() {
-            format!("{} · ↑↓ select · Enter expand thinking or choose · Esc back", title_for(app))
-        } else {
-            title_for(app)
-        });
-    let inner = outer.inner(area);
-    frame.render_widget(outer, area);
+    let inner = area;
+    app.transcript_area = area;
 
     app.viewport = inner.height.max(1) as usize;
     let mut prepared = Vec::with_capacity(app.rows.len());
     let mut offsets = Vec::with_capacity(app.rows.len());
     let mut total = 0usize;
     for (index, row) in app.rows.iter().enumerate() {
-        let (mut lines, _) = render_row_lines(row, palette, false);
+        let picked = Some(index) == app.pick_at();
+        let content_width = inner.width.saturating_sub(2 + u16::from(picked)).max(1);
+        let duration_ms = match row {
+            Row::Tool { id, .. } => app.tool_duration_ms(id),
+            _ => None,
+        };
+        let (mut lines, _) = render_row_lines(
+            row,
+            palette,
+            content_width as usize,
+            inner.width as usize,
+            duration_ms,
+        );
         if let Row::Reasoning { text, expanded, .. } = row {
             let count = text.lines().count().max(1);
             lines = vec![Line::from(Span::styled(
@@ -654,26 +1249,41 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palet
                     Style::default().fg(palette.muted).add_modifier(Modifier::ITALIC),
                 ));
             }
-            if Some(index) == app.pick_at() {
-                lines = picked_lines(lines, true, palette).0;
-            }
         }
         lines = split_embedded_newlines(lines);
+        lines = sanitize_lines(lines);
+        if picked {
+            lines = picked_lines(lines, true, palette).0;
+        }
         let arrived = app
             .row_age(index, std::time::Instant::now())
             .and_then(|age| motion::arrival_step(age, app.animations()));
         lines = mark_arrival(lines, arrived, palette);
-        let content_width = inner.width.saturating_sub(4).max(1);
         let height = wrapped_height(&lines, content_width as usize);
+        if index > 0 {
+            let adjacent_tools = matches!(app.rows.get(index - 1), Some(Row::Tool { .. }))
+                && matches!(row, Row::Tool { .. });
+            if !adjacent_tools {
+                total = total.saturating_add(1);
+            }
+        }
         let start = total;
         total = total.saturating_add(height);
         offsets.push((start, total));
-        total = total.saturating_add(1);
         prepared.push((lines, height));
     }
-    app.transcript_height = total.saturating_sub(usize::from(!app.rows.is_empty()));
+    app.transcript_height = total;
     app.transcript_row_offsets = offsets;
-    if app.follow_bottom {
+    if let Some(index) = app.pick_at()
+        && let Some((start, end)) = app.transcript_row_offsets.get(index).copied()
+    {
+        if start < app.scroll {
+            app.scroll = start;
+        } else if end > app.scroll.saturating_add(app.viewport) {
+            app.scroll = end.saturating_sub(app.viewport);
+        }
+        app.follow_bottom = false;
+    } else if app.follow_bottom {
         app.scroll = app.scroll_max();
     } else {
         app.scroll = app.scroll.min(app.scroll_max());
@@ -683,9 +1293,16 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palet
     let picking = app.pick_at();
     let mut y = 0usize;
     for (index, (lines, height)) in prepared.into_iter().enumerate() {
+        if index > 0 {
+            let adjacent_tools = matches!(app.rows.get(index - 1), Some(Row::Tool { .. }))
+                && matches!(app.rows.get(index), Some(Row::Tool { .. }));
+            if !adjacent_tools {
+                y = y.saturating_add(1);
+            }
+        }
         let row_start = y;
         let row_end = row_start.saturating_add(height);
-        y = row_end.saturating_add(1);
+        y = row_end;
         if row_end <= view_start || row_start >= view_end {
             continue;
         }
@@ -699,12 +1316,6 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palet
         };
         let selected = Some(index) == picking;
         let block = Block::default()
-            .borders(Borders::LEFT | Borders::RIGHT)
-            .border_style(Style::default().fg(if selected {
-                palette.accent
-            } else {
-                palette.border
-            }))
             .padding(Padding::horizontal(1))
             .style(Style::default().bg(palette.popup).fg(palette.text));
         let skip = (visible_start - row_start) as u16;
@@ -724,11 +1335,25 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palet
 
     if app.rows.is_empty() {
         frame.render_widget(
-            Paragraph::new("No messages yet. Type a request and press Enter.")
-                .style(palette.base()),
+            Paragraph::new("New session · type a request below")
+                .style(Style::default().fg(palette.muted)),
             inner,
         );
     }
+}
+
+fn sanitize_lines(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|line| {
+            Line::from(
+                line.spans
+                    .into_iter()
+                    .map(|span| Span::styled(safe_terminal_text(span.content.as_ref()), span.style))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
 }
 
 fn split_styled_text(text: &str, style: Style) -> Vec<Line<'static>> {
@@ -839,37 +1464,30 @@ fn draw_message_menu(
     menu: &crate::tui::state::MessageMenu,
     palette: &Palette,
 ) {
-    let popup = sized_popup(area, 8, 10, 32);
+    let popup = sized_popup(area, menu.actions().len().saturating_add(4) as u16, 10, 32);
 
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!(" on: {}", menu.preview),
-            Style::default().fg(palette.muted).add_modifier(Modifier::ITALIC),
-        )),
-        Line::from(Span::raw("")),
-    ];
-    for (index, (label, help)) in crate::tui::state::MessageAction::entries().iter().enumerate() {
+    let mut lines = vec![Line::from(Span::styled(
+        format!(" on: {}", safe_terminal_text(&menu.preview)),
+        Style::default().fg(palette.muted).add_modifier(Modifier::ITALIC),
+    ))];
+    for (index, action) in menu.actions().iter().enumerate() {
         let selected = index == menu.choice;
+        let (label, _, shortcut) = action.entry();
         lines.push(Line::from(vec![
             Span::styled(
                 format!(" {} ", if selected { "›" } else { " " }),
                 Style::default().fg(palette.accent),
             ),
             Span::styled(
-                (*label).to_string(),
+                format!("{}  {}", shortcut.map_or("  ".to_owned(), |key| key.to_string()), label),
                 Style::default()
                     .fg(if selected { palette.accent } else { palette.text })
                     .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
             ),
         ]));
-        lines.push(Line::from(Span::styled(
-            format!("   {help}"),
-            Style::default().fg(palette.muted),
-        )));
     }
-    lines.push(Line::from(Span::raw("")));
     lines.push(Line::from(Span::styled(
-        " ↑↓ choose · Enter confirm · Esc cancel",
+        " ↑↓ move · Enter/shortcut select · Esc close",
         Style::default().fg(palette.muted),
     )));
 
@@ -880,10 +1498,6 @@ fn draw_message_menu(
         .title(" message ");
     let _ = app;
     frame.render_widget(Paragraph::new(lines).style(palette.base()).block(block), popup);
-}
-
-fn title_for(app: &App) -> String {
-    if app.running() { " transcript · working ".to_string() } else { " transcript ".to_string() }
 }
 
 /// Marks the row the picker is on.
@@ -914,6 +1528,62 @@ fn picked_lines(
         })
         .collect();
     (marked, Some(Style::default().bg(palette.picked)))
+}
+
+fn tool_target(name: &str, input: Option<&str>, path: Option<&str>) -> Option<String> {
+    if let Some(path) = path.filter(|path| !path.trim().is_empty()) {
+        return Some(path.to_owned());
+    }
+    let value = serde_json::from_str::<serde_json::Value>(input?).ok()?;
+    let keys: &[&str] = if name.eq_ignore_ascii_case("shell") || name.eq_ignore_ascii_case("bash") {
+        &["command", "cmd", "executable"]
+    } else {
+        &["path", "file", "url", "uri", "query", "name"]
+    };
+    keys.iter()
+        .find_map(|key| value.get(key).and_then(serde_json::Value::as_str))
+        .map(|target| target.lines().next().unwrap_or_default().trim().to_owned())
+        .filter(|target| !target.is_empty())
+}
+
+fn tool_result_metadata(
+    name: &str,
+    status: &str,
+    detail: &str,
+    failed: bool,
+    diff: Option<&str>,
+) -> Option<String> {
+    if status == "running" {
+        return None;
+    }
+    if failed {
+        return detail
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .map(safe_terminal_text);
+    }
+    if let Some(diff) = diff {
+        let added =
+            diff.lines().filter(|line| line.starts_with('+') && !line.starts_with("+++")).count();
+        let removed =
+            diff.lines().filter(|line| line.starts_with('-') && !line.starts_with("---")).count();
+        return Some(format!("+{added} -{removed}"));
+    }
+    if name.eq_ignore_ascii_case("read") {
+        let lines = detail.lines().count();
+        return Some(format!("{lines} {}", if lines == 1 { "line" } else { "lines" }));
+    }
+    let first = detail.lines().find(|line| !line.trim().is_empty())?.trim();
+    Some(safe_terminal_text(first))
+}
+
+fn format_duration(milliseconds: u64) -> String {
+    if milliseconds < 1_000 {
+        format!("{milliseconds}ms")
+    } else {
+        format!("{:.1}s", milliseconds as f64 / 1_000.0)
+    }
 }
 
 /// Repaints a row's spans to say it has just arrived.
@@ -1002,21 +1672,22 @@ pub fn preview(text: &str) -> String {
 fn render_row_lines(
     row: &Row,
     palette: &Palette,
-    picked: bool,
+    content_width: usize,
+    transcript_columns: usize,
+    duration_ms: Option<u64>,
 ) -> (Vec<Line<'static>>, Option<Style>) {
     match row {
-        Row::User { text, .. } => picked_lines(
+        Row::User { text, .. } => (
             vec![
                 Line::from(Span::styled(
                     "you  ",
                     Style::default().fg(palette.accent).add_modifier(Modifier::BOLD),
                 )),
-                Line::from(text.clone()),
+                Line::from(safe_terminal_text(text)),
             ],
-            picked,
-            palette,
+            None,
         ),
-        Row::Assistant { text, .. } => picked_lines(
+        Row::Assistant { text, .. } => (
             vec![
                 // Muted, not green. It used to be green, which made green mean
                 // both "the machine talking" and "this tool succeeded"; two
@@ -1026,22 +1697,21 @@ fn render_row_lines(
                     "ai   ",
                     Style::default().fg(palette.muted).add_modifier(Modifier::BOLD),
                 )),
-                Line::from(text.clone()),
+                Line::from(safe_terminal_text(text)),
             ],
-            picked,
-            palette,
+            None,
         ),
         Row::Reasoning { text, .. } => (
             vec![
                 Line::from(Span::styled("think", Style::default().fg(palette.muted))),
                 Line::from(Span::styled(
-                    text.clone(),
+                    safe_terminal_text(text),
                     Style::default().fg(palette.muted).add_modifier(Modifier::ITALIC),
                 )),
             ],
             None,
         ),
-        Row::Tool { name, status, detail, failed, diff, diff_path, .. } => {
+        Row::Tool { name, status, detail, failed, diff, diff_path, input, .. } => {
             let (marker, colour) = match (status.as_str(), failed) {
                 (_, true) => ("✗", palette.danger),
                 ("completed", false) => ("✓", palette.ok),
@@ -1049,23 +1719,56 @@ fn render_row_lines(
                 ("pending", _) => ("·", palette.muted),
                 _ => ("→", palette.warn),
             };
-            let mut lines = vec![Line::from(vec![
-                Span::styled(format!("{marker} "), Style::default().fg(colour)),
-                Span::styled(
-                    format!("{name} "),
-                    Style::default().fg(colour).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(status.clone(), Style::default().fg(palette.muted)),
-            ])];
-            if !detail.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "  {}",
-                        detail.lines().find(|line| !line.trim().is_empty()).unwrap_or("")
-                    ),
-                    Style::default().fg(if *failed { palette.danger } else { palette.muted }),
-                )));
+            let target = tool_target(name, input.as_deref(), diff_path.as_deref());
+            let mut label = format!("{marker} {}", safe_terminal_text(name));
+            if let Some(target) = target.as_deref() {
+                label.push(' ');
+                label.push_str(&safe_terminal_text(target));
+            } else {
+                label.push(' ');
+                label.push_str(&safe_terminal_text(status));
             }
+            let duration =
+                (transcript_columns >= 64).then(|| duration_ms.map(format_duration)).flatten();
+            let metadata = (transcript_columns >= 44)
+                .then(|| tool_result_metadata(name, status, detail, *failed, diff.as_deref()))
+                .flatten()
+                .and_then(|metadata| {
+                    let max = content_width
+                        .saturating_sub(10 + duration.as_ref().map_or(0, |text| text.width()));
+                    (max >= 4).then(|| truncate(&metadata, max))
+                });
+            let suffix_width = metadata.as_ref().map_or(0, |text| text.width())
+                + duration.as_ref().map_or(0, |text| text.width())
+                + usize::from(metadata.is_some() || duration.is_some())
+                + usize::from(metadata.is_some() && duration.is_some());
+            let label_limit = content_width.saturating_sub(suffix_width);
+            let label = truncate(&label, label_limit);
+            let mut spans = vec![Span::styled(
+                label.clone(),
+                Style::default().fg(colour).add_modifier(Modifier::BOLD),
+            )];
+            let remaining = content_width.saturating_sub(label.width() + suffix_width);
+            if metadata.is_some() || duration.is_some() {
+                if remaining > 0 {
+                    spans.push(Span::raw(" ".repeat(remaining)));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+                if let Some(metadata) = metadata {
+                    spans.push(Span::styled(
+                        metadata,
+                        Style::default().fg(if *failed { palette.danger } else { palette.muted }),
+                    ));
+                    if duration.is_some() {
+                        spans.push(Span::raw(" "));
+                    }
+                }
+                if let Some(duration) = duration {
+                    spans.push(Span::styled(duration, Style::default().fg(palette.muted)));
+                }
+            }
+            let mut lines = vec![Line::from(spans)];
             // What the call changed, for `edit` and `write`. Both record
             // `before` and `after` in their metadata and the part carries it
             // durably, so the transcript could always have shown this and did
@@ -1075,9 +1778,16 @@ fn render_row_lines(
             // opens. Inlining a full patch under every tool call would bury the
             // conversation.
             if let Some(diff) = diff {
-                let label = diff_path.as_deref().filter(|p| !p.is_empty()).unwrap_or("file");
+                let label = diff_path
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .map(safe_terminal_text)
+                    .unwrap_or_else(|| "file".to_owned());
                 lines.push(Line::from(Span::styled(
-                    format!("  {label} — {} changed, /diff to read", diff.lines().count()),
+                    format!(
+                        "  {label} — {} changed, /diff to read",
+                        safe_terminal_text(diff).lines().count()
+                    ),
                     Style::default().fg(palette.muted),
                 )));
             }
@@ -1085,7 +1795,7 @@ fn render_row_lines(
         }
         Row::Step { text, cost, .. } => (
             vec![Line::from(Span::styled(
-                format!("  {text}"),
+                format!("  {}", safe_terminal_text(text)),
                 // Cost is the part worth noticing, so it gets the only colour on
                 // the row. Everything else about a step is bookkeeping.
                 Style::default()
@@ -1103,7 +1813,8 @@ fn render_row_lines(
             // rendered as mojibake. The split belongs here rather than in each
             // caller.
             let style = Style::default().fg(palette.muted).add_modifier(Modifier::ITALIC);
-            let lines: Vec<Line> = text
+            let safe_text = safe_terminal_text(text);
+            let lines: Vec<Line> = safe_text
                 .lines()
                 .enumerate()
                 .map(|(index, line)| {
@@ -1131,12 +1842,13 @@ fn draw_diff(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(palette.accent))
-        .title(format!(" {} ", open.path));
+        .title(format!(" {} ", safe_terminal_text(&open.path)));
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
 
-    let lines: Vec<Line> = open.body.lines().map(|line| diff_line(line, palette)).collect();
+    let safe_body = safe_terminal_text(&open.body);
+    let lines: Vec<Line> = safe_body.lines().map(|line| diff_line(line, palette)).collect();
     // Clamped to the content rather than trusted: `diff_scroll` survives a
     // resize, and a taller diff on the next frame would otherwise start below
     // its own end.
@@ -1241,14 +1953,15 @@ fn draw_review(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 /// the text: a deleted line of source can contain the word "error", and colouring
 /// by content would mark it as something it is not.
 fn diff_line(line: &str, palette: &Palette) -> Line<'static> {
-    let (style, body) = match line.get(..2) {
-        Some("+ ") | Some("++") => (Style::default().fg(palette.ok), line),
-        Some("- ") | Some("--") => (Style::default().fg(palette.danger), line),
-        Some("@@") => (Style::default().fg(palette.accent), line),
-        Some("| ") => (Style::default().fg(palette.muted), line),
-        _ => (Style::default().fg(palette.text), line),
+    let safe = safe_terminal_text(line);
+    let colour = match safe.get(..2) {
+        Some("+ ") | Some("++") => palette.ok,
+        Some("- ") | Some("--") => palette.danger,
+        Some("@@") => palette.accent,
+        Some("| ") => palette.muted,
+        _ => palette.text,
     };
-    Line::from(Span::styled(body.to_string(), style))
+    Line::from(Span::styled(safe, Style::default().fg(colour)))
 }
 
 fn draw_navigation_panel(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
@@ -1537,100 +2250,6 @@ fn draw_sessions(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     );
 }
 
-fn draw_composer(
-    frame: &mut Frame,
-    area: Rect,
-    app: &App,
-    runtime: Option<&crate::runtime::UiRuntime>,
-    palette: &Palette,
-) {
-    let hint = if app.running() {
-        "working · Ctrl+X stop · Enter queue · Shift+Enter newline · @ files · Ctrl+V image · Alt+Backspace remove"
-    } else {
-        "Enter send · Esc history · Shift+Enter newline · @ files · Ctrl+V image · Alt+Backspace remove · ↑ history"
-    };
-    let context = app.context_hint(runtime).map(|hint| format!(" · {hint}")).unwrap_or_default();
-    let vision = runtime
-        .map(
-            |runtime| {
-                if app.model_supports_images(runtime) { " · vision" } else { " · text only" }
-            },
-        )
-        .unwrap_or("");
-    let voice = app.voice.status_text().map(|status| format!(" · {status}")).unwrap_or_default();
-    let title = format!(" {hint}{context}{vision}{voice} ");
-    let mut lines =
-        app.composer.split('\n').map(|line| Line::from(line.to_string())).collect::<Vec<_>>();
-    if lines.is_empty() {
-        lines.push(Line::from(""));
-    }
-    let first = lines.remove(0);
-    let mut first_spans =
-        vec![Span::styled("› ", Style::default().fg(palette.accent).add_modifier(Modifier::BOLD))];
-    first_spans.extend(first.spans);
-    lines.insert(0, Line::from(first_spans));
-    if !app.attachments.is_empty() {
-        let labels = app
-            .attachments
-            .iter()
-            .map(|attachment| {
-                let kind = if attachment.kind == neurust_core::session::AttachmentKind::Image {
-                    "image"
-                } else {
-                    "file"
-                };
-                format!("{kind}: {}", attachment.name.as_deref().unwrap_or("attachment"))
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        lines.push(Line::from(vec![
-            Span::styled("+ ", Style::default().fg(palette.accent).add_modifier(Modifier::BOLD)),
-            Span::styled(labels, Style::default().fg(palette.text)),
-        ]));
-    }
-    let paragraph = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(palette.border))
-                .title_style(Style::default().fg(palette.muted))
-                .title(title),
-        )
-        .style(palette.base());
-    frame.render_widget(paragraph, area);
-    let width = usize::from(area.width.saturating_sub(2).max(1));
-    let cursor = app.composer_cursor.min(app.composer.len());
-    let prefix = app.composer[..cursor].to_string();
-    let (mut row, mut column) = (0usize, 2usize);
-    for ch in prefix.chars() {
-        if ch == '\n' {
-            row += 1;
-            column = 0;
-        } else {
-            column += 1;
-            if column >= width {
-                row += 1;
-                column = 0;
-            }
-        }
-    }
-    if row < usize::from(area.height.saturating_sub(2)) {
-        frame.set_cursor(area.x + 1 + column as u16, area.y + 1 + row as u16);
-    }
-}
-
-/// The list of background commands.
-///
-/// Says how each one is doing, because a list that only showed the commands
-/// would make the user open each in turn to find out which finished — and the
-/// answer to "is my build still going" is the thing being looked for.
-/// The skill picker.
-///
-/// The description is shown, not just the name, because the name is what the
-/// model will decide on and this list is where a user writes or corrects it.
-/// An entry with an empty description renders as the name alone rather than
-/// trailing whitespace.
 fn draw_skills(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let width = app.skills.iter().map(|skill| skill.name.len()).max().unwrap_or(0);
     let compact = area.width < 60;
@@ -1825,94 +2444,6 @@ fn draw_output(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) 
                     ))),
             )
             .wrap(Wrap { trim: false }),
-        area,
-    );
-}
-
-fn draw_status(
-    frame: &mut Frame,
-    area: Rect,
-    app: &App,
-    runtime: Option<&crate::runtime::UiRuntime>,
-    palette: &Palette,
-) {
-    let now = std::time::Instant::now();
-    let animated = app.animations();
-
-    // The working indicator. A spinner rather than the static dot it was, because
-    // the rotation is what says the app is still awake — a terminal over SSH looks
-    // identical to a hung one otherwise, and the loop only redraws when something
-    // is dirty, so "nothing changed" and "nothing happened" are the same picture.
-    let working = if app.running() {
-        let mark = motion::spinner_frame(app.running_for(now), animated).unwrap_or('\u{25cf}');
-        format!("{mark} ")
-    } else {
-        String::new()
-    };
-
-    // A toast outranks the working indicator: it is the one thing published to
-    // say "this happened and you did not ask for it", so the spinner must not
-    // push it out of the row it was given.
-    //
-    // It does not expire. A status line that clears itself destroys a message the
-    // user may have been reading, and a terminal has no notification area to put
-    // it in instead — the next message replaces it, which is what a status line
-    // is for.
-    let left = if app.status_is_notice {
-        format!("· {} · ", app.status)
-    } else if app.status.is_empty() && !app.running() {
-        "ready".to_string()
-    } else {
-        format!("{working}{}", app.status)
-    };
-    let right = if app.running() {
-        "Ctrl+X stop · Tab sessions · Ctrl+C quit"
-    } else {
-        "Tab sessions · Ctrl+N new · Ctrl+C quit"
-    };
-    let width = area.width as usize;
-    let right_len = right.chars().count();
-
-    // The hints are how you get out, so they are laid down first and the spend
-    // summary only takes what is left. Sizing the fit against the status alone
-    // pushed the hints off a narrow terminal — the user loses "Ctrl+C quit" on
-    // exactly the screen where they most need it.
-    let spent = app.spent.summary();
-    let left_len = left.chars().count();
-    // An open undo window is time-limited and silently expires, so it is
-    // advertised rather than left for the user to discover it has gone.
-    let undo = if runtime.is_some_and(|runtime| app.can_undo(runtime)) {
-        " · /undo available"
-    } else {
-        ""
-    };
-    // Background work is only advertised while it is running. A build that says
-    // nothing for ten minutes is indistinguishable from a hang, and the fix is
-    // one keystroke away from being unknown.
-    let jobs = app.jobs_hint().map(|hint| format!(" · {hint}")).unwrap_or_default();
-    let mut left = format!("{left}{undo}{jobs}");
-    let fits = spent != "no steps yet"
-        && left.chars().count() + spent.chars().count() + 3 + right_len <= width;
-    if fits {
-        left = format!("{left}  ·  {spent}");
-    } else if left_len + right_len > width {
-        // Not even the status fits. Truncate it rather than the hints.
-        let keep = width.saturating_sub(right_len + 1);
-        let truncated: String = left.chars().take(keep).collect();
-        left = if truncated.chars().count() < left_len {
-            format!("{truncated}…")
-        } else {
-            truncated
-        };
-    }
-
-    let gap = width.saturating_sub(left.chars().count() + right_len);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(left, Style::default().fg(palette.muted)),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(right, Style::default().fg(palette.muted)),
-        ])),
         area,
     );
 }
