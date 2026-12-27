@@ -38,6 +38,7 @@ pub struct RunAdmission {
     pub events: tokio::sync::broadcast::Receiver<Event>,
     /// Durable-log watermark captured before prompt admission.
     pub replay_cursor: i64,
+    pub admission_failure_sequence: u64,
     pub has_active_turn: bool,
 }
 
@@ -53,12 +54,13 @@ pub struct DurableTerminal {
 #[derive(Default)]
 pub struct ExecutionCursor {
     sequence: i64,
+    admission_failure_sequence: u64,
     execution_id: Option<i64>,
 }
 
 impl ExecutionCursor {
-    pub fn new(after: i64) -> Self {
-        Self { sequence: after, execution_id: None }
+    pub fn new(after: i64, admission_failure_sequence: u64) -> Self {
+        Self { sequence: after, admission_failure_sequence, execution_id: None }
     }
 }
 
@@ -67,8 +69,13 @@ impl ExecutionCursor {
 /// callers can distinguish replay from responsive delivery.
 pub enum ExecutionObservation {
     Live(neurust_core::bus::Event),
+    /// Execution lifecycle persistence failed after admission. Neurust has
+    /// already classified whether the outcome is known or uncertain.
+    PersistenceFailed(neurust_core::session::ExecutionOutcome),
     DurableTerminal(DurableTerminal),
-    Gap { skipped: u64 },
+    Gap {
+        skipped: u64,
+    },
     Pending,
     Closed,
 }
@@ -92,6 +99,7 @@ pub struct StartedExecution {
     pub deny_note: bool,
     pub has_turn: bool,
     pub replay_cursor: i64,
+    pub admission_failure_sequence: u64,
 }
 
 struct SubmissionOwner {
@@ -209,6 +217,7 @@ impl<'a> RunService<'a> {
                 deny_note,
                 has_turn: false,
                 replay_cursor,
+                admission_failure_sequence: self.runtime.bus.persistence_failure_sequence(),
             });
         }
 
@@ -258,6 +267,7 @@ impl<'a> RunService<'a> {
             deny_note,
             has_turn: admitted.has_active_turn,
             replay_cursor: admitted.replay_cursor,
+            admission_failure_sequence: admitted.admission_failure_sequence,
         })
     }
 
@@ -375,6 +385,7 @@ impl<'a> RunService<'a> {
             submission_id.as_ref().map(|_| prompt_identity(&input)).transpose()?;
         let manager = &self.runtime.manager;
         let replay_cursor = manager.replay_cursor(session_id).map_err(|error| error.to_string())?;
+        let admission_failure_sequence = self.runtime.bus.persistence_failure_sequence();
         let already_admitted = match (submission_id.as_deref(), requested_identity.as_ref()) {
             (Some(id), Some(identity)) => {
                 existing_submission(&self.runtime.store, session_id, id, identity)?
@@ -436,6 +447,7 @@ impl<'a> RunService<'a> {
             session,
             events,
             replay_cursor,
+            admission_failure_sequence,
             has_active_turn: manager.is_running(session_id) || pending_duplicate,
         })
     }
@@ -509,6 +521,54 @@ impl<'a> RunService<'a> {
         Ok(None)
     }
 
+    fn poll_observation(
+        &self,
+        session_id: &str,
+        cursor: &mut ExecutionCursor,
+    ) -> Result<Option<ExecutionObservation>, String> {
+        if let Some(terminal) = self.poll_terminal(session_id, cursor)? {
+            return Ok(Some(ExecutionObservation::DurableTerminal(terminal)));
+        }
+        if cursor.execution_id.is_none()
+            && let Some(failure) = self
+                .runtime
+                .bus
+                .execution_admission_failure(session_id, cursor.admission_failure_sequence)
+        {
+            return Ok(Some(ExecutionObservation::PersistenceFailed(
+                neurust_core::session::ExecutionOutcome::Failed(format!(
+                    "could not persist `{}` before execution began: {}",
+                    failure.event_kind, failure.error
+                )),
+            )));
+        }
+        if let Some(execution_id) = cursor.execution_id
+            && let Some(failure) =
+                self.runtime.bus.execution_persistence_failure(session_id, execution_id)
+        {
+            return Ok(Some(ExecutionObservation::PersistenceFailed(
+                neurust_core::session::ExecutionOutcome::OutcomeUnknown(format!(
+                    "could not persist `{}`: {}",
+                    failure.event_kind, failure.error
+                )),
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Resolve one execution through Neurust's durable claim and event log.
+    /// This is also the recovery path when the terminal broadcast was lost.
+    pub fn execution_outcome(
+        &self,
+        session_id: &str,
+        execution_id: i64,
+    ) -> Result<Option<neurust_core::session::ExecutionOutcome>, String> {
+        self.runtime
+            .manager
+            .execution_outcome(session_id, execution_id)
+            .map_err(|error| error.to_string())
+    }
+
     /// Waits briefly for a live event and reconciles the durable log when the
     /// subscriber is idle, lagged, or closed. A broadcast channel is only a
     /// notification path; durable events remain authoritative for completion.
@@ -521,16 +581,14 @@ impl<'a> RunService<'a> {
         const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
         match tokio::time::timeout(RECONCILE_INTERVAL, events.recv()).await {
-            Err(_) => Ok(match self.poll_terminal(session_id, cursor)? {
-                Some(terminal) => ExecutionObservation::DurableTerminal(terminal),
-                None => ExecutionObservation::Pending,
-            }),
+            Err(_) => Ok(self
+                .poll_observation(session_id, cursor)?
+                .unwrap_or(ExecutionObservation::Pending)),
             Ok(Ok(event)) => {
                 if event.session_id.as_deref() != Some(session_id) {
-                    return Ok(match self.poll_terminal(session_id, cursor)? {
-                        Some(terminal) => ExecutionObservation::DurableTerminal(terminal),
-                        None => ExecutionObservation::Pending,
-                    });
+                    return Ok(self
+                        .poll_observation(session_id, cursor)?
+                        .unwrap_or(ExecutionObservation::Pending));
                 }
                 if let Some(seq) = event.seq {
                     cursor.sequence = cursor.sequence.max(seq);
@@ -547,26 +605,39 @@ impl<'a> RunService<'a> {
                 {
                     return Ok(ExecutionObservation::Pending);
                 }
-                if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_PERSISTENCE_FAILED
-                    && event
+                if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_PERSISTENCE_FAILED {
+                    let event_execution_id =
+                        event.data.get("execution_id").and_then(serde_json::Value::as_i64);
+                    if event_execution_id.is_some_and(|id| Some(id) != cursor.execution_id) {
+                        return Ok(ExecutionObservation::Pending);
+                    }
+                    let error = event
                         .data
-                        .get("execution_id")
-                        .and_then(serde_json::Value::as_i64)
-                        .is_some_and(|execution_id| Some(execution_id) != cursor.execution_id)
-                {
-                    return Ok(ExecutionObservation::Pending);
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("execution lifecycle persistence failed")
+                        .to_owned();
+                    let outcome =
+                        if event.data.get("event_kind").and_then(serde_json::Value::as_str)
+                            == Some(neurust_core::bus::kind::SESSION_EXECUTION_STARTED)
+                        {
+                            neurust_core::session::ExecutionOutcome::Failed(error)
+                        } else {
+                            neurust_core::session::ExecutionOutcome::OutcomeUnknown(error)
+                        };
+                    return Ok(ExecutionObservation::PersistenceFailed(outcome));
                 }
                 Ok(ExecutionObservation::Live(event))
             }
             Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped))) => {
-                match self.poll_terminal(session_id, cursor)? {
-                    Some(terminal) => Ok(ExecutionObservation::DurableTerminal(terminal)),
+                match self.poll_observation(session_id, cursor)? {
+                    Some(observation) => Ok(observation),
                     None => Ok(ExecutionObservation::Gap { skipped }),
                 }
             }
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                match self.poll_terminal(session_id, cursor)? {
-                    Some(terminal) => Ok(ExecutionObservation::DurableTerminal(terminal)),
+                match self.poll_observation(session_id, cursor)? {
+                    Some(observation) => Ok(observation),
                     None => Ok(ExecutionObservation::Closed),
                 }
             }

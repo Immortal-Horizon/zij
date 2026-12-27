@@ -74,7 +74,10 @@ where
         return Ok(());
     }
 
-    let mut replay_cursor = crate::run_service::ExecutionCursor::new(started.replay_cursor);
+    let mut replay_cursor = crate::run_service::ExecutionCursor::new(
+        started.replay_cursor,
+        started.admission_failure_sequence,
+    );
     let run_service = crate::run_service::RunService::new(&_runtime);
     loop {
         match run_service.observe_next(&session_id, &mut started.events, &mut replay_cursor).await?
@@ -94,6 +97,39 @@ where
                                 "session_id": session_id,
                                 "error": terminal.data.get("error").cloned().unwrap_or(serde_json::Value::Null),
                                 "reconciled": true,
+                            }),
+                        },
+                    )
+                    .await;
+                }
+                return Ok(());
+            }
+            crate::run_service::ExecutionObservation::PersistenceFailed(outcome) => {
+                let (label, error) = match outcome {
+                    neurust_core::session::ExecutionOutcome::Succeeded => ("succeeded", None),
+                    neurust_core::session::ExecutionOutcome::Failed(error) => {
+                        ("failed", Some(error))
+                    }
+                    neurust_core::session::ExecutionOutcome::Interrupted => {
+                        ("interrupted", Some("execution was interrupted".to_owned()))
+                    }
+                    neurust_core::session::ExecutionOutcome::OutcomeUnknown(error) => {
+                        ("unknown", Some(error))
+                    }
+                };
+                if client_connected {
+                    let _ = write_stream_frame(
+                        &mut stream,
+                        &Response {
+                            protocol: PROTOCOL_VERSION,
+                            status: "error".to_string(),
+                            version: env!("CARGO_PKG_VERSION").to_string(),
+                            pid: std::process::id(),
+                            data: serde_json::json!({
+                                "session_id": session_id,
+                                "outcome": label,
+                                "error": error,
+                                "persistence_failed": true,
                             }),
                         },
                     )

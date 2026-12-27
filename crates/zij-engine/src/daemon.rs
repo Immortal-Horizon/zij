@@ -1251,31 +1251,35 @@ mod tests {
         use neurust_store::scheduled_tasks::RunState;
 
         assert_eq!(
-            recovered_task_outcome(
+            task_terminal_result(
                 neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
                 &serde_json::json!({}),
-            ),
+            )
+            .0,
             RunState::Succeeded,
         );
         assert_eq!(
-            recovered_task_outcome(
+            task_terminal_result(
                 neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
                 &serde_json::json!({"outcome": "failed"}),
-            ),
+            )
+            .0,
             RunState::Failed,
         );
         assert_eq!(
-            recovered_task_outcome(
+            task_terminal_result(
                 neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
                 &serde_json::json!({"outcome": "unknown"}),
-            ),
+            )
+            .0,
             RunState::OutcomeUnknown,
         );
         assert_eq!(
-            recovered_task_outcome(
+            task_terminal_result(
                 neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED,
                 &serde_json::json!({}),
-            ),
+            )
+            .0,
             RunState::OutcomeUnknown,
         );
         assert_eq!(
@@ -1316,6 +1320,7 @@ mod tests {
         let service = crate::run_service::RunService::new(&runtime);
         let mut cursor = crate::run_service::ExecutionCursor::new(
             runtime.manager.replay_cursor(&session.id).expect("initial cursor"),
+            runtime.bus.persistence_failure_sequence(),
         );
         let mut live_events = service.subscribe();
         runtime.bus.publish(
@@ -1368,7 +1373,10 @@ mod tests {
 
         // A later durable success must never satisfy a cursor that is still
         // waiting for an earlier execution whose terminal write was lost.
-        let mut unresolved = crate::run_service::ExecutionCursor::new(terminal.seq);
+        let mut unresolved = crate::run_service::ExecutionCursor::new(
+            terminal.seq,
+            runtime.bus.persistence_failure_sequence(),
+        );
         let first = runtime
             .bus
             .publish_checked(
@@ -1398,6 +1406,267 @@ mod tests {
             service.poll_terminal(&session.id, &mut unresolved).unwrap().is_none(),
             "later success must not be attributed to the unresolved first execution"
         );
+    }
+
+    #[tokio::test]
+    async fn run_service_resolves_an_execution_by_id_across_history_pages() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let state = UserHost {
+            identity: Arc::new(zij_config::identity::identity()),
+            owner_uid: None,
+            store: Arc::new(neurust_store::Store::memory().expect("shared store")),
+            workspace_hosts: WorkspaceHostRegistry::default(),
+            credential_broker: tokio::sync::Mutex::default(),
+            tasks: tokio::sync::RwLock::new(TaskSnapshot {
+                generation: 0,
+                config: crate::scheduled_tasks::TaskFile::default(),
+                last_error: None,
+            }),
+        };
+        let runtime = state
+            .runtime(&workspace.path().to_string_lossy(), "terminal")
+            .await
+            .expect("workspace runtime");
+        let session = runtime
+            .manager
+            .create(neurust_core::session::CreateOptions::default())
+            .await
+            .expect("session");
+        let service = crate::run_service::RunService::new(&runtime);
+        let first = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("first start");
+        for _ in 0..1100 {
+            neurust_core::log::EventLog::append(
+                runtime.store.as_ref(),
+                &session.id,
+                "fixture.noop",
+                "{}",
+            )
+            .expect("history event");
+        }
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                &session.id,
+                serde_json::json!({"execution_id": first}),
+            )
+            .expect("first terminal");
+        let second = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("second start");
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                &session.id,
+                serde_json::json!({"execution_id": second, "error": "later failure"}),
+            )
+            .expect("second terminal");
+
+        assert!(matches!(
+            service.execution_outcome(&session.id, first).expect("resolve first run"),
+            Some(neurust_core::session::ExecutionOutcome::Succeeded),
+        ));
+        assert!(matches!(
+            service.execution_outcome(&session.id, second).expect("resolve second run"),
+            Some(neurust_core::session::ExecutionOutcome::Failed(error)) if error == "later failure",
+        ));
+    }
+
+    #[tokio::test]
+    async fn run_service_finishes_after_execution_start_persistence_failure_even_after_lag() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let state = UserHost {
+            identity: Arc::new(zij_config::identity::identity()),
+            owner_uid: None,
+            store: Arc::new(neurust_store::Store::memory().expect("shared store")),
+            workspace_hosts: WorkspaceHostRegistry::default(),
+            credential_broker: tokio::sync::Mutex::default(),
+            tasks: tokio::sync::RwLock::new(TaskSnapshot {
+                generation: 0,
+                config: crate::scheduled_tasks::TaskFile::default(),
+                last_error: None,
+            }),
+        };
+        let runtime = state
+            .runtime(&workspace.path().to_string_lossy(), "terminal")
+            .await
+            .expect("workspace runtime");
+        runtime
+            .store
+            .exec(|connection| {
+                connection.execute_batch(
+                    "CREATE TRIGGER reject_execution_start
+                     BEFORE INSERT ON event
+                     WHEN NEW.type = 'session.execution.started'
+                     BEGIN SELECT RAISE(ABORT, 'injected start failure'); END;",
+                )?;
+                Ok(())
+            })
+            .expect("install start failure trigger");
+
+        let service = crate::run_service::RunService::new(&runtime);
+        let mut started = service
+            .start(crate::run_service::StartRequest {
+                text: "this must not reach a provider",
+                session: None,
+                continue_last: false,
+                model: None,
+                agent: None,
+                new_session_id: None,
+                submission_id: Some("start-failure-submission"),
+                permission_mode: neurust_core::permission::Mode::DenyAll,
+            })
+            .await
+            .expect("prompt admission succeeds before execution-start persistence");
+        assert!(started.has_turn);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                if runtime
+                    .bus
+                    .execution_admission_failure(
+                        &started.session.id,
+                        started.admission_failure_sequence,
+                    )
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("execution-start persistence failure is retained");
+        runtime
+            .manager
+            .await_idle_timeout(&started.session.id, std::time::Duration::from_secs(1))
+            .await
+            .expect("failed start releases running state");
+
+        // Overflow the live broadcast history after the failure so recovery
+        // has to consult the retained execution-admission failure.
+        for _ in 0..1200 {
+            runtime.bus.publish(
+                neurust_core::bus::kind::TEXT_DELTA,
+                Some(&started.session.id),
+                serde_json::json!({"delta": "noise"}),
+            );
+        }
+        // A fresh receiver cannot observe the original failure broadcast or
+        // the noise; the shared observer must reconcile retained state.
+        started.events = service.subscribe();
+        let mut cursor = crate::run_service::ExecutionCursor::new(
+            started.replay_cursor,
+            started.admission_failure_sequence,
+        );
+        let observation = service
+            .observe_next(&started.session.id, &mut started.events, &mut cursor)
+            .await
+            .expect("observer reconciles the failed start");
+        assert!(matches!(
+            observation,
+            crate::run_service::ExecutionObservation::PersistenceFailed(
+                neurust_core::session::ExecutionOutcome::Failed(message)
+            ) if message.contains("before execution began")
+        ));
+        assert!(!runtime.manager.is_running(&started.session.id));
+        assert!(runtime.store.execution_claims().unwrap().is_empty());
+        assert!(
+            runtime
+                .store
+                .inbox_item("start-failure-submission", &started.session.id)
+                .unwrap()
+                .unwrap()
+                .is_pending()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_service_reconciles_lost_terminal_persistence_failure_as_unknown() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let state = UserHost {
+            identity: Arc::new(zij_config::identity::identity()),
+            owner_uid: None,
+            store: Arc::new(neurust_store::Store::memory().expect("shared store")),
+            workspace_hosts: WorkspaceHostRegistry::default(),
+            credential_broker: tokio::sync::Mutex::default(),
+            tasks: tokio::sync::RwLock::new(TaskSnapshot {
+                generation: 0,
+                config: crate::scheduled_tasks::TaskFile::default(),
+                last_error: None,
+            }),
+        };
+        let runtime = state
+            .runtime(&workspace.path().to_string_lossy(), "terminal")
+            .await
+            .expect("workspace runtime");
+        let session = runtime
+            .manager
+            .create(neurust_core::session::CreateOptions::default())
+            .await
+            .expect("session");
+        let after = runtime.manager.replay_cursor(&session.id).expect("cursor before execution");
+        let failure_sequence = runtime.bus.persistence_failure_sequence();
+        let execution_id = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("execution start");
+        runtime
+            .store
+            .exec(|connection| {
+                connection.execute_batch(
+                    "CREATE TRIGGER reject_execution_terminal
+                     BEFORE INSERT ON event
+                     WHEN NEW.type IN (
+                         'session.execution.succeeded',
+                         'session.execution.failed',
+                         'session.execution.interrupted'
+                     )
+                     BEGIN SELECT RAISE(ABORT, 'injected terminal failure'); END;",
+                )?;
+                Ok(())
+            })
+            .expect("install terminal failure trigger");
+        assert!(
+            runtime
+                .bus
+                .publish_checked(
+                    neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                    &session.id,
+                    serde_json::json!({"execution_id": execution_id, "error": "test failure"}),
+                )
+                .is_err()
+        );
+
+        let service = crate::run_service::RunService::new(&runtime);
+        let mut events = service.subscribe();
+        let mut cursor = crate::run_service::ExecutionCursor::new(after, failure_sequence);
+        let observation = service
+            .observe_next(&session.id, &mut events, &mut cursor)
+            .await
+            .expect("late observer reconciles terminal persistence failure");
+        assert!(matches!(
+            observation,
+            crate::run_service::ExecutionObservation::PersistenceFailed(
+                neurust_core::session::ExecutionOutcome::OutcomeUnknown(error)
+            ) if error.contains("session.execution.failed")
+        ));
     }
 
     #[tokio::test]

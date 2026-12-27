@@ -188,22 +188,20 @@ pub(super) async fn execute_claimed_task(
                 Some("scheduled prompt was cancelled before delivery".to_owned()),
             ));
         }
-        if let Some(delivered_at) = item.delivered_at
-            && !runtime.manager.is_running(&session.id)
-        {
-            let page = match runtime.manager.replay(&session.id, 0) {
-                Ok(page) => page,
-                Err(error) => {
-                    return Some((
-                        RunState::OutcomeUnknown,
-                        Some(format!("cannot inspect delivered scheduled prompt outcome: {error}")),
-                    ));
+        if item.delivered_at.is_some() && !runtime.manager.is_running(&session.id) {
+            if let Some(execution_id) = item.execution_id {
+                match run_service.execution_outcome(&session.id, execution_id) {
+                    Ok(Some(outcome)) => return Some(task_execution_outcome(outcome)),
+                    Ok(None) => {}
+                    Err(error) => {
+                        return Some((
+                            RunState::OutcomeUnknown,
+                            Some(format!(
+                                "cannot inspect delivered scheduled prompt outcome: {error}"
+                            )),
+                        ));
+                    }
                 }
-            };
-            if let Some((outcome, error)) =
-                recovered_delivered_task_outcome(&page.events, delivered_at)
-            {
-                return Some((outcome, error));
             }
             // Neurust deliberately does not replay a prompt that was already
             // delivered before a process crash. Without a terminal event after
@@ -233,7 +231,10 @@ pub(super) async fn execute_claimed_task(
         Err(error) => return fail(format!("cannot enqueue task prompt: {error}")),
     };
     let mut events = admission.events;
-    let mut replay_cursor = crate::run_service::ExecutionCursor::new(admission.replay_cursor);
+    let mut replay_cursor = crate::run_service::ExecutionCursor::new(
+        admission.replay_cursor,
+        admission.admission_failure_sequence,
+    );
     loop {
         tokio::select! {
             biased;
@@ -253,22 +254,8 @@ pub(super) async fn execute_claimed_task(
                     {
                         return Some(task_terminal_result(&event.kind, &event.data));
                     }
-                    Ok(crate::run_service::ExecutionObservation::Live(event))
-                        if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_PERSISTENCE_FAILED =>
-                    {
-                        let error = event
-                            .data
-                            .get("error")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("unknown persistence error");
-                        let state = if event.data.get("event_kind").and_then(serde_json::Value::as_str)
-                            == Some(neurust_core::bus::kind::SESSION_EXECUTION_STARTED)
-                        {
-                            RunState::Failed
-                        } else {
-                            RunState::OutcomeUnknown
-                        };
-                        return Some((state, Some(format!("execution lifecycle persistence failed: {error}"))));
+                    Ok(crate::run_service::ExecutionObservation::PersistenceFailed(outcome)) => {
+                        return Some(task_execution_outcome(outcome));
                     }
                     Ok(crate::run_service::ExecutionObservation::Live(_)
                         | crate::run_service::ExecutionObservation::Pending) => {}
@@ -354,11 +341,21 @@ fn is_terminal_execution_event(kind: &str) -> bool {
     )
 }
 
-pub(super) fn recovered_task_outcome(
-    kind: &str,
-    data: &serde_json::Value,
-) -> neurust_store::scheduled_tasks::RunState {
-    task_terminal_result(kind, data).0
+fn task_execution_outcome(
+    outcome: neurust_core::session::ExecutionOutcome,
+) -> (neurust_store::scheduled_tasks::RunState, Option<String>) {
+    use neurust_core::session::ExecutionOutcome;
+    use neurust_store::scheduled_tasks::RunState;
+
+    match outcome {
+        ExecutionOutcome::Succeeded => (RunState::Succeeded, None),
+        ExecutionOutcome::Failed(error) => (RunState::Failed, Some(error)),
+        ExecutionOutcome::Interrupted => (
+            RunState::OutcomeUnknown,
+            Some("scheduled execution was interrupted after prompt delivery; inspect possible external effects before retrying".to_owned()),
+        ),
+        ExecutionOutcome::OutcomeUnknown(error) => (RunState::OutcomeUnknown, Some(error)),
+    }
 }
 
 pub(super) fn task_terminal_result(
@@ -399,125 +396,23 @@ pub(super) fn shutdown_task_outcome(
     (RunState::Cancelled, Some(error.to_owned()))
 }
 
-fn recovered_delivered_task_outcome(
-    events: &[neurust_core::log::Event],
-    delivered_at: i64,
-) -> Option<(neurust_store::scheduled_tasks::RunState, Option<String>)> {
-    let started = events.iter().find(|event| {
-        // Both timestamps have millisecond precision. Equality cannot prove
-        // which prompt owned the start, so leave that edge case uncertain.
-        event.created_at > delivered_at
-            && event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
-    })?;
-    let execution_id = started.seq;
-    let event = events.iter().find(|event| {
-        if event.seq <= execution_id || !is_terminal_execution_event(&event.kind) {
-            return false;
-        }
-        serde_json::from_str::<serde_json::Value>(&event.payload)
-            .ok()
-            .and_then(|data| data.get("execution_id").and_then(serde_json::Value::as_i64))
-            == Some(execution_id)
-    })?;
-    let data = serde_json::from_str::<serde_json::Value>(&event.payload).ok()?;
-    let outcome = recovered_task_outcome(&event.kind, &data);
-    let error = data.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
-    Some((outcome, error))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{recovered_delivered_task_outcome, task_lease_loss_outcome, task_terminal_result};
+    use super::{task_execution_outcome, task_lease_loss_outcome, task_terminal_result};
     use neurust_store::scheduled_tasks::{Definition, Run, RunState};
 
-    fn event(
-        seq: i64,
-        created_at: i64,
-        kind: &str,
-        data: serde_json::Value,
-    ) -> neurust_core::log::Event {
-        neurust_core::log::Event {
-            id: format!("event-{seq}"),
-            aggregate_id: "session-stable".to_owned(),
-            seq,
-            kind: kind.to_owned(),
-            payload: data.to_string(),
-            created_at,
-        }
-    }
-
     #[test]
-    fn recovery_ignores_a_previous_occurrence_terminal_on_a_stable_session() {
-        let events = [
-            event(
-                1,
-                900,
-                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
-                serde_json::json!({}),
-            ),
-            event(
-                2,
-                950,
-                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
-                serde_json::json!({"execution_id": 1}),
-            ),
-            event(
-                3,
-                1_100,
-                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
-                serde_json::json!({}),
-            ),
-            event(
-                4,
-                1_200,
-                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
-                serde_json::json!({"execution_id": 3, "outcome": "failed"}),
-            ),
-        ];
+    fn execution_outcome_preserves_terminal_uncertainty_for_scheduler() {
+        let (state, error) = task_execution_outcome(
+            neurust_core::session::ExecutionOutcome::OutcomeUnknown("append failed".into()),
+        );
+        assert_eq!(state, RunState::OutcomeUnknown);
+        assert_eq!(error.as_deref(), Some("append failed"));
 
-        let (outcome, _) = recovered_delivered_task_outcome(&events, 1_000).expect("matching run");
-
-        assert_eq!(outcome, RunState::Failed);
-    }
-
-    #[test]
-    fn recovery_does_not_infer_success_from_a_terminal_before_delivery() {
-        let events = [
-            event(
-                1,
-                900,
-                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
-                serde_json::json!({}),
-            ),
-            event(
-                2,
-                950,
-                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
-                serde_json::json!({"execution_id": 1}),
-            ),
-        ];
-
-        assert!(recovered_delivered_task_outcome(&events, 1_000).is_none());
-    }
-
-    #[test]
-    fn recovery_treats_same_millisecond_terminal_as_uncertain() {
-        let events = [
-            event(
-                1,
-                1_000,
-                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
-                serde_json::json!({}),
-            ),
-            event(
-                2,
-                1_100,
-                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
-                serde_json::json!({"execution_id": 1}),
-            ),
-        ];
-
-        assert!(recovered_delivered_task_outcome(&events, 1_000).is_none());
+        let (state, error) =
+            task_execution_outcome(neurust_core::session::ExecutionOutcome::Interrupted);
+        assert_eq!(state, RunState::OutcomeUnknown);
+        assert!(error.as_deref().is_some_and(|message| message.contains("inspect")));
     }
 
     #[test]
