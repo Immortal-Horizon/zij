@@ -27,10 +27,10 @@ zij-audio = { path = "../zij-audio" }
 zij-stt.workspace = true
 zij-tts.workspace = true
 zij-voice = { path = "../zij-voice" }
-zij-stt-sherpa = { workspace = true, optional = true, default-features = false }
-zij-tts-sherpa = { workspace = true, optional = true, default-features = false }
+zij-stt-sherpa = { workspace = true, optional = true }
+zij-tts-sherpa = { workspace = true, optional = true }
 zij-vad = { workspace = true }
-zij-vad-sherpa = { workspace = true, optional = true, default-features = false }
+zij-vad-sherpa = { workspace = true, optional = true }
 png.workspace = true
 quick-xml.workspace = true
 ratatui = { version = "0.26", features = ["all-widgets"] }

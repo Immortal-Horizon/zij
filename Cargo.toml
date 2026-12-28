@@ -39,10 +39,10 @@ zij-acp = { path = "crates/zij-acp", version = "2.0.0" }
 zij-audio = { path = "crates/zij-audio", version = "2.0.0" }
 zij-stt = { path = "crates/zij-stt", version = "2.0.0" }
 zij-tts = { path = "crates/zij-tts", version = "2.0.0" }
-zij-stt-sherpa = { path = "crates/zij-stt-sherpa", version = "2.0.0" }
-zij-tts-sherpa = { path = "crates/zij-tts-sherpa", version = "2.0.0" }
+zij-stt-sherpa = { path = "crates/zij-stt-sherpa", version = "2.0.0", default-features = false }
+zij-tts-sherpa = { path = "crates/zij-tts-sherpa", version = "2.0.0", default-features = false }
 zij-vad = { path = "crates/zij-vad", version = "2.0.0" }
-zij-vad-sherpa = { path = "crates/zij-vad-sherpa", version = "2.0.0" }
+zij-vad-sherpa = { path = "crates/zij-vad-sherpa", version = "2.0.0", default-features = false }
 
 fs2 = "0.4"
 clap = { version = "4", features = ["derive", "wrap_help"] }
