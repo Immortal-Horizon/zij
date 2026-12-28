@@ -462,15 +462,9 @@ async fn interrupting_the_parent_cancels_detached_children_and_prevents_recovery
         .expect("child did not reach the provider")
         .expect("provider task stopped before request");
 
-    manager.interrupt(&parent.id).await.unwrap();
-    assert_eq!(host.inspect_child(&child_id, false).unwrap()["status"], "interrupted");
-    let recovered = manager.recover().await.unwrap();
-    assert!(
-        recovered.iter().all(|entry| entry.session != child_id),
-        "a child cancelled with its parent must not be recovered"
-    );
-
     let mut events = bus.subscribe();
+    manager.interrupt(&parent.id).await.unwrap();
+
     let _ = release_tx.send(());
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -484,7 +478,13 @@ async fn interrupting_the_parent_cancels_detached_children_and_prevents_recovery
     })
     .await
     .expect("detached child should stop and publish its final lifecycle event");
+    assert_eq!(host.inspect_child(&child_id, false).unwrap()["status"], "interrupted");
     assert_eq!(store.execution_claim_attempt(&child_id).unwrap(), None);
+    let recovered = manager.recover().await.unwrap();
+    assert!(
+        recovered.iter().all(|entry| entry.session != child_id),
+        "a child with a durable interrupted outcome must not be recovered"
+    );
 }
 
 /// Both child turns must reach the provider before either can finish. This
