@@ -4,6 +4,15 @@ set -eu
 # Keep Zij CI on the committed Neurust 2.0 SDK snapshot until the packages are
 # available from the registry. Patch the split crates directly; host behavior
 # belongs in Neurust extension points, not a source patch against SDK internals.
+# A deliberate lockfile migration switches all CI jobs to the published SDK.
+# Never silently fall back to the snapshot on a broken registry resolution.
+if awk '/^name = / { sdk = ($0 == "name = \"neurust-core\"") }
+        sdk && /^source = "registry\+/ { registry = 1 }
+        END { exit !registry }' Cargo.lock; then
+    echo 'Using the registry SDK from Cargo.lock'
+    exit 0
+fi
+
 NEURUST_REVISION=e061ce7d2f346dfd7972dfb65496288c42826bbf
 NEURUST_REPOSITORY=https://github.com/Immortal-Horizon/neurust.git
 

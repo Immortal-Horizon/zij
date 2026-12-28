@@ -36,7 +36,5 @@ podman import "$archive" "$image" >/dev/null
 
 export ZIJ_PODMAN_TEST_IMAGE="$image"
 export ZIJ_STATE="$state"
-cargo build --locked -p zij --bin zij-sandbox-proxy
-cargo test --locked -p zij --lib \
-  container_sandbox::tests::rootless_podman_enforces_workspace_policy_and_brokered_http_egress \
-  -- --ignored --exact
+sh .github/scripts/ignored-test.sh zij-engine --lib \
+  container_sandbox::tests::rootless_podman_enforces_workspace_policy_and_brokered_http_egress

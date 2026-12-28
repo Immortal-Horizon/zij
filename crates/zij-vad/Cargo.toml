@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Host-neutral voice activity detection contract for Zij Agent"
 
 [dependencies]
-zij-audio = { path = "../zij-audio" }
+zij-audio.workspace = true
 
 [lints]
 workspace = true

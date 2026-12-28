@@ -711,7 +711,7 @@ wait"#
             .args([
                 "--ignored",
                 "--exact",
-                "worker_sandbox::tests::orphaned_cgroup_owner_child",
+                "backend::tests::orphaned_cgroup_owner_child",
                 "--nocapture",
                 "--test-threads=1",
             ])

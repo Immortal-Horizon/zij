@@ -23,10 +23,10 @@ neurust-store.workspace = true
 zij-app-client.workspace = true
 zij-client.workspace = true
 zij-config.workspace = true
-zij-audio = { path = "../zij-audio" }
+zij-audio.workspace = true
 zij-stt.workspace = true
 zij-tts.workspace = true
-zij-voice = { path = "../zij-voice" }
+zij-voice.workspace = true
 zij-stt-sherpa = { workspace = true, optional = true }
 zij-tts-sherpa = { workspace = true, optional = true }
 zij-vad = { workspace = true }

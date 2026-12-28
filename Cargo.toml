@@ -36,6 +36,7 @@ zij-sandbox-bsd = { path = "crates/zij-sandbox-bsd", version = "2.0.0" }
 zij-sandbox-linux = { path = "crates/zij-sandbox-linux", version = "2.0.0" }
 zij-browser = { path = "crates/zij-browser", version = "2.0.0" }
 zij-acp = { path = "crates/zij-acp", version = "2.0.0" }
+zij-voice = { path = "crates/zij-voice", version = "2.0.0" }
 zij-audio = { path = "crates/zij-audio", version = "2.0.0" }
 zij-stt = { path = "crates/zij-stt", version = "2.0.0" }
 zij-tts = { path = "crates/zij-tts", version = "2.0.0" }

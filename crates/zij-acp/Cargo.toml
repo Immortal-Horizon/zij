@@ -1,5 +1,6 @@
 [package]
 name = "zij-acp"
+description = "Agent Client Protocol integration for Zij Agent"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

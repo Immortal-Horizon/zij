@@ -3,271 +3,166 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  # Every warning is an error. The workspace lint table denies the correctness
-  # group outright; this promotes everything else it does not.
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
   RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  RUST_BACKTRACE: '1'
 
 jobs:
   check:
     strategy:
-      # `fail-fast: false` so one broken platform does not hide the state of the
-      # others. With it on, a Windows-only failure cancels the macOS run and the
-      # report says "cancelled", which reads as "not run" rather than "not run
-      # because something else broke".
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Use the pinned Neurust 2.0 development snapshot
-        shell: bash
-        run: sh .github/scripts/patch-neurust.sh
-
-      - name: Install the pinned toolchain
-        # `rust-toolchain.toml` is not present, so CI exercises current stable.
-        # The declared minimum is covered by the separate `msrv` job, which is
-        # where a raised floor would show up.
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Formatting
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked
-
-      - name: Build
-        run: cargo build --workspace --locked
-
-      - name: Build standalone IPC client without the engine
-        shell: bash
-        run: cargo check -p zij-client --no-default-features --locked
-
-      - name: Verify standalone IPC client dependency boundary
-        shell: bash
-        run: |
-          if cargo tree -p zij-client --no-default-features -e normal,build,dev | grep -q 'zij-engine'; then
-            echo "standalone IPC client unexpectedly depends on zij-engine"
-            exit 1
-          fi
-
-      - name: Test
-        # `--no-fail-fast` so every binary runs even when an earlier one fails.
-        # Without it one red binary hides the state of the other forty-four,
-        # and the report says "1 failed" when in fact one binary failed and
-        # forty-three never ran. That is how a suite stops being evidence.
-        run: cargo test --workspace --locked --no-fail-fast
-
-  linux_sandbox_runtime:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Use the pinned Neurust 2.0 development snapshot
-        run: sh .github/scripts/patch-neurust.sh
-
-      - name: Install the pinned toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install Bubblewrap
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap busybox-static podman uidmap
-
-      - name: Verify Bubblewrap workspace and cgroup resource boundaries
-        run: |
-          sudo systemd-run --wait --pipe --collect \
-            --property=Type=exec \
-            --property=Delegate=yes \
-            --uid="$(id -u)" \
-            --working-directory="$GITHUB_WORKSPACE" \
-            --setenv=HOME="$HOME" \
-            --setenv=PATH="$PATH" \
-            "$(command -v cargo)" test -p zij --lib \
-            worker_sandbox::tests::bubblewrap_worker_ \
-            -- --ignored --test-threads=1
-
-      - name: Verify orphaned worker recovery after daemon death
-        run: |
-          sudo systemd-run --wait --pipe --collect \
-            --property=Type=exec \
-            --property=Delegate=yes \
-            --uid="$(id -u)" \
-            --working-directory="$GITHUB_WORKSPACE" \
-            --setenv=HOME="$HOME" \
-            --setenv=PATH="$PATH" \
-            "$(command -v cargo)" test -p zij --lib \
-            worker_sandbox::tests::orphaned_worker_cgroup_is_killed_after_owner_death \
-            -- --ignored --exact
-
-      - name: Verify rootless Podman workspace and egress boundaries
-        run: |
-          runner_user="$(id -un)"
-          runner_uid="$(id -u)"
-          if ! awk -F: -v user="$runner_user" -v uid="$runner_uid" '$1 == user || $1 == uid { found = 1 } END { exit !found }' /etc/subuid; then
-            sudo usermod --add-subuids 100000-165535 "$runner_user"
-          fi
-          if ! awk -F: -v user="$runner_user" -v uid="$runner_uid" '$1 == user || $1 == uid { found = 1 } END { exit !found }' /etc/subgid; then
-            sudo usermod --add-subgids 100000-165535 "$runner_user"
-          fi
-          sudo loginctl enable-linger "$runner_user"
-          sudo systemctl start "user@${runner_uid}.service"
-          export XDG_RUNTIME_DIR="/run/user/${runner_uid}"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-          systemd-run --user --wait --pipe --collect \
-            --property=Type=exec \
-            --property=Delegate=yes \
-            --working-directory="$GITHUB_WORKSPACE" \
-            --setenv=HOME="$HOME" \
-            --setenv=PATH="$PATH" \
-            --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
-            --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
-            --setenv=RUNNER_TEMP="$RUNNER_TEMP" \
-            --setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-            --setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
-            bash .github/scripts/podman-sandbox-integration.sh
-
-      - name: Verify repository metadata stays inside Bubblewrap
-        run: |
-          sudo systemd-run --wait --pipe --collect \
-            --property=Type=exec \
-            --property=Delegate=yes \
-            --uid="$(id -u)" \
-            --working-directory="$GITHUB_WORKSPACE" \
-            --setenv=HOME="$HOME" \
-            --setenv=PATH="$PATH" \
-            "$(command -v cargo)" test -p zij --lib \
-            worker_executor::tests::sandboxed_repo_context_cannot_read_external_worktree_gitdir \
-            -- --ignored --exact
-
-  freebsd:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check and test on FreeBSD 15.1
-        uses: vmactions/freebsd-vm@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          release: "15.1"
-          mem: 8192
-          prepare: pkg install -y rust git
-          run: |
-            export RUSTFLAGS='-D warnings'
-            sh .github/scripts/patch-neurust.sh
-            cargo check --workspace --all-targets --locked
-            cargo test --workspace --locked --no-fail-fast
-            cargo test -p zij --test bsd_sandbox_boundary \
-              freebsd_mount_root_workspace_cannot_escape_capsicum_boundary \
-              -- --ignored --exact
-
-  openbsd:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check and test on OpenBSD 8.0
-        uses: vmactions/openbsd-vm@v1
-        with:
-          release: "8.0"
-          mem: 8192
-          prepare: pkg_add rust git
-          run: |
-            export RUSTFLAGS='-D warnings'
-            sh .github/scripts/patch-neurust.sh
-            cargo check --workspace --all-targets --locked
-            cargo test --workspace --locked --no-fail-fast
-
-  line_endings:
-    # Not part of the matrix: this is a property of the repository, not of a
-    # platform, and it only has to be checked once.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Line endings
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo fmt --all --check
+      - name: Standalone IPC client without the engine
+        shell: bash
         run: |
-          # `cargo fmt` does not descend into `include!`d files, so a tracked
-          # .rs file can hold CRLF among LF while every format gate above still
-          # passes -- which is how tests/support/contrast.rs came to carry ten
-          # CRLF endings unnoticed. `.gitattributes` normalises at checkout;
-          # this catches it being reintroduced by a later edit.
-          #
-          # `git ls-files` output is CRLF-terminated on Windows checkouts, which
-          # is why this runs on one runner instead of three.
-          found=$(git ls-files '*.rs' | xargs grep -l $'\r' || true)
-          if [ -n "$found" ]; then
-            echo "CR byte in tracked .rs files, which must be LF:"
-            echo "$found"
+          cargo check -p zij-client --no-default-features --locked
+          tree=$(cargo tree --locked --color never -p zij-client --no-default-features -e normal,build,dev)
+          if grep -F 'zij-engine' <<< "$tree"; then
+            echo 'standalone IPC client unexpectedly depends on zij-engine' >&2
             exit 1
           fi
-
-  unsafe_boundary:
-    # These current modules contain OS FFI, raw-handle/descriptor ownership, or
-    # isolated tests that exercise those boundaries. Match exact files so a new
-    # unsafe block elsewhere still fails CI.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Keep unsafe code inside the audited OS boundary
-        run: |
-          found=$(git grep -nE '\bunsafe[[:space:]]+(fn|impl|trait|extern)\b|\bunsafe[[:space:]]*\{' -- '*.rs' || true)
-          unexpected=$(printf '%s\n' "$found" | grep -vE '^crates/zij-config/src/config_model\.rs:|^crates/zij-engine/src/(container_sandbox|daemon|system_daemon|worker_broker|worker_executor)\.rs:|^crates/zij-engine/src/daemon/(supervisor|user_host)\.rs:|^crates/zij-sandbox-bsd/src/(freebsd_worker|openbsd_worker)\.rs:|^crates/zij-sandbox-linux/src/(backend|runtime)\.rs:|^crates/zij-sandbox-windows/src/(windows_worker|workspace_broker)\.rs:|^crates/zij-tools/src/tool/workspace_fs(_windows)?\.rs:|^crates/zij-tools/src/worker_runtime/os_boundary\.rs:|^crates/zij/src/daemon_control\.rs:|^crates/zij/tests/(bsd_sandbox_boundary|support/(daemon_process|mod)|ui_runtime|windows_worker_transaction)\.rs:' || true)
-          if [ -n "$unexpected" ]; then
-            echo "unsafe code outside the audited exceptions:"
-            echo "$unexpected"
-            echo
-            echo "Move OS FFI into an audited module or remove it."
-            exit 1
-          fi
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   versioning:
-    # The release version has one home, and this is what stops it acquiring
-    # others. It lives in `tests/versioning.rs` rather than here because it is a
-    # property of the source tree and belongs to the suite -- a CI-only check is a
-    # check that stops running the moment CI is skipped, which is exactly when
-    # someone is about to bump a version.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Use the pinned Neurust 2.0 development snapshot
-        run: sh .github/scripts/patch-neurust.sh
-      - name: Install the pinned toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - name: One version, one source
-        run: cargo test -p zij --test versioning
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo test --locked -p zij --test versioning
+
+  linux_sandbox_runtime:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [bubblewrap, podman]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: |
+          sudo apt-get install -y bubblewrap busybox-static podman uidmap slirp4netns \
+            dbus-user-session fuse-overlayfs musl-tools binutils
+      - name: Delegated cgroup v2 boundary tests
+        run: bash .github/scripts/linux-sandbox.sh ${{ matrix.runtime }}
 
   msrv:
-    # `rust-version = "1.98"` is declared in Cargo.toml and nothing tested it, so
-    # a dependency could raise the floor and the declaration would keep lying:
-    # `stable` stays green while the stated minimum stops building. The comment
-    # in the `check` job claimed CI exercises the MSRV "as the floor"; this job
-    # is what makes that true.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Use the pinned Neurust 2.0 development snapshot
-        run: sh .github/scripts/patch-neurust.sh
-      - name: Install the declared MSRV
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          toolchain: msrv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  freebsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          arch: x86_64
+          release: '15.1'
+          mem: 8192
+          copyback: false
+          prepare: pkg install -y rust git pkgconf ca_root_nss cmake ninja nasm gmake python3
+          run: sh .github/scripts/bsd.sh
+
+  openbsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
+        with:
+          arch: x86_64
+          release: '8.0'
+          mem: 8192
+          copyback: false
+          prepare: pkg_add rust git cmake ninja nasm gmake
+          run: sh .github/scripts/bsd.sh
+
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - name: Line endings and audited OS boundary
+        shell: bash
         run: |
-          rustup toolchain install 1.98 --profile minimal
-          rustup default 1.98
-      - uses: Swatinem/rust-cache@v2
-      - name: Build at the declared minimum
-        run: cargo build --workspace --locked
-      - name: Test at the declared minimum
-        run: cargo test --workspace --locked --no-fail-fast
+          reject() {
+            git grep -nE "$@" && return 1
+            test "$?" -eq 1
+          }
+          reject $'\r' -- '*.rs'
+          reject '\bunsafe[[:space:]]+(fn|impl|trait|extern)\b|\bunsafe[[:space:]]*\{' -- '*.rs' \
+            ':!crates/zij-config/src/config_model.rs' \
+            ':!crates/zij-engine/src/container_sandbox.rs' \
+            ':!crates/zij-engine/src/daemon.rs' \
+            ':!crates/zij-engine/src/daemon/supervisor.rs' \
+            ':!crates/zij-engine/src/daemon/user_host.rs' \
+            ':!crates/zij-engine/src/system_daemon.rs' \
+            ':!crates/zij-engine/src/worker_broker.rs' \
+            ':!crates/zij-engine/src/worker_executor.rs' \
+            ':!crates/zij-sandbox-bsd/src/freebsd_worker.rs' \
+            ':!crates/zij-sandbox-bsd/src/openbsd_worker.rs' \
+            ':!crates/zij-sandbox-linux/src/backend.rs' \
+            ':!crates/zij-sandbox-linux/src/runtime.rs' \
+            ':!crates/zij-sandbox-windows/src/windows_worker.rs' \
+            ':!crates/zij-sandbox-windows/src/workspace_broker.rs' \
+            ':!crates/zij-tools/src/tool/workspace_fs.rs' \
+            ':!crates/zij-tools/src/tool/workspace_fs_windows.rs' \
+            ':!crates/zij-tools/src/worker_runtime/os_boundary.rs' \
+            ':!crates/zij/src/daemon_control.rs' \
+            ':!crates/zij/tests/bsd_sandbox_boundary.rs' \
+            ':!crates/zij/tests/support/daemon_process.rs' \
+            ':!crates/zij/tests/support/mod.rs' \
+            ':!crates/zij/tests/ui_runtime.rs' \
+            ':!crates/zij/tests/windows_worker_transaction.rs'
