@@ -214,16 +214,16 @@ jobs:
           fi
 
   unsafe_boundary:
-    # A small set of OS-interoperability and environment-isolated test modules
-    # are audited exceptions. Workspace Rust lints deny unsafe code everywhere
-    # else and require safety comments for every unsafe block.
+    # These current modules contain OS FFI, raw-handle/descriptor ownership, or
+    # isolated tests that exercise those boundaries. Match exact files so a new
+    # unsafe block elsewhere still fails CI.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Keep unsafe code inside the audited OS boundary
         run: |
           found=$(git grep -nE '\bunsafe[[:space:]]+(fn|impl|trait|extern)\b|\bunsafe[[:space:]]*\{' -- '*.rs' || true)
-          unexpected=$(printf '%s\n' "$found" | grep -vE '^crates/zij/src/(config_model|container_sandbox|daemon|freebsd_worker|openbsd_worker|system_daemon|windows_worker|worker_broker|worker_sandbox|workspace_broker)\.rs:|^crates/zij/tests/(bsd_sandbox_boundary|support/(daemon_process|mod)|ui_runtime|windows_worker_transaction)\.rs:' || true)
+          unexpected=$(printf '%s\n' "$found" | grep -vE '^crates/zij-config/src/config_model\.rs:|^crates/zij-engine/src/(container_sandbox|daemon|system_daemon|worker_broker|worker_executor)\.rs:|^crates/zij-engine/src/daemon/(supervisor|user_host)\.rs:|^crates/zij-sandbox-bsd/src/(freebsd_worker|openbsd_worker)\.rs:|^crates/zij-sandbox-linux/src/(backend|runtime)\.rs:|^crates/zij-sandbox-windows/src/(windows_worker|workspace_broker)\.rs:|^crates/zij-tools/src/tool/workspace_fs(_windows)?\.rs:|^crates/zij-tools/src/worker_runtime/os_boundary\.rs:|^crates/zij/src/daemon_control\.rs:|^crates/zij/tests/(bsd_sandbox_boundary|support/(daemon_process|mod)|ui_runtime|windows_worker_transaction)\.rs:' || true)
           if [ -n "$unexpected" ]; then
             echo "unsafe code outside the audited exceptions:"
             echo "$unexpected"
