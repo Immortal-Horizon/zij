@@ -4,7 +4,7 @@ set -eu
 # Keep Zij CI on the committed Neurust 2.0 SDK snapshot until the packages are
 # available from the registry. Patch the split crates directly; host behavior
 # belongs in Neurust extension points, not a source patch against SDK internals.
-NEURUST_REVISION=48cb8364f17b9e7e040d13c5d53d34b4ac5a52d0
+NEURUST_REVISION=e061ce7d2f346dfd7972dfb65496288c42826bbf
 NEURUST_REPOSITORY=https://github.com/Immortal-Horizon/neurust.git
 
 temp_root=${TMPDIR:-${RUNNER_TEMP:-/tmp}}
