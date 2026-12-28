@@ -955,9 +955,9 @@ impl Runtime {
     /// Neurust owns turn cancellation; Zij owns the persistent shell service,
     /// so this boundary joins their lifecycles explicitly.
     pub async fn interrupt_session(&self, session_id: &str) -> Result<(), String> {
-        self.manager.interrupt(session_id).await.map_err(|error| error.to_string())?;
+        let interrupt_result = self.manager.interrupt(session_id).await;
         let _ = self.shell.kill_session(session_id).await;
-        Ok(())
+        interrupt_result.map_err(|error| error.to_string())
     }
 
     /// Execute one checkpoint operation in the verified worker sandbox.

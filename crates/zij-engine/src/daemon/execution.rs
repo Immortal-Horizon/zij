@@ -297,11 +297,17 @@ pub(super) async fn execute_claimed_task(
                         )));
                     }
                     Ok(crate::run_service::ExecutionObservation::Closed) => {
+                        let _ = run_service
+                            .interrupt_and_wait(&session.id, std::time::Duration::from_secs(5))
+                            .await;
                         return Some((RunState::OutcomeUnknown, Some(
                             "task event stream closed before completion".to_owned(),
                         )));
                     }
                     Err(error) => {
+                        let _ = run_service
+                            .interrupt_and_wait(&session.id, std::time::Duration::from_secs(5))
+                            .await;
                         return Some((RunState::OutcomeUnknown, Some(
                             format!("cannot reconcile task outcome: {error}"),
                         )));
@@ -413,17 +419,30 @@ pub(super) fn shutdown_task_outcome(
 ) -> (neurust_store::scheduled_tasks::RunState, Option<String>) {
     use neurust_store::scheduled_tasks::RunState;
 
-    let error = if worker_stopped {
-        "daemon shutdown stopped this scheduled occurrence; retry it manually if needed"
-    } else {
-        "daemon shutdown could not confirm the worker stopped; this occurrence remains cancelled and requires inspection before manual retry"
-    };
-    (RunState::Cancelled, Some(error.to_owned()))
+    if worker_stopped {
+        return (
+            RunState::Cancelled,
+            Some(
+                "daemon shutdown stopped this scheduled occurrence; retry it manually if needed"
+                    .to_owned(),
+            ),
+        );
+    }
+    (
+        RunState::OutcomeUnknown,
+        Some(
+            "daemon shutdown could not confirm the worker stopped; inspect possible external effects before retrying"
+                .to_owned(),
+        ),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{task_execution_outcome, task_lease_loss_outcome, task_terminal_result};
+    use super::{
+        shutdown_task_outcome, task_execution_outcome, task_lease_loss_outcome,
+        task_terminal_result,
+    };
     use neurust_store::scheduled_tasks::{Definition, Run, RunState};
 
     #[test]
@@ -452,6 +471,25 @@ mod tests {
         );
         assert_eq!(state, RunState::OutcomeUnknown);
         assert_eq!(error.as_deref(), Some("terminal append failed"));
+    }
+
+    #[test]
+    fn shutdown_without_confirmed_stop_persists_uncertainty() {
+        let (state, error) = shutdown_task_outcome(false);
+        assert_eq!(state, RunState::OutcomeUnknown);
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|message| message.contains("inspect possible external effects"))
+        );
+
+        let (state, error) = shutdown_task_outcome(true);
+        assert_eq!(state, RunState::Cancelled);
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|message| message.contains("stopped this scheduled occurrence"))
+        );
     }
 
     #[test]

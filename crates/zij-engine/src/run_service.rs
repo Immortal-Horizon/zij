@@ -137,6 +137,20 @@ impl<'a> RunService<'a> {
         self.runtime.bus.subscribe()
     }
 
+    fn current_submission_execution_id(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) -> Result<Option<i64>, String> {
+        Ok(self
+            .runtime
+            .store
+            .inbox_item(submission_id, session_id)
+            .map_err(|error| error.to_string())?
+            .filter(|item| item.cancelled_at.is_none())
+            .and_then(|item| item.execution_id))
+    }
+
     /// Expands a slash command under the same durable submission lock used by
     /// prompt admission. Session policy is prepared only for a new submission;
     /// retries cannot mutate a session before the stored expansion is checked.
@@ -501,11 +515,30 @@ impl<'a> RunService<'a> {
     }
 
     /// Requests interruption and confirms the engine reached idle within the
-    /// caller's grace period. A false result means the caller must persist an
-    /// uncertain outcome rather than treating the work as safely stopped.
+    /// caller's grace period. Persistent shell jobs are part of that execution
+    /// boundary: they are daemon-owned and can outlive the agent turn. A false
+    /// result means the caller must persist an uncertain outcome rather than
+    /// treating the work as safely stopped.
     pub async fn interrupt_and_wait(&self, session_id: &str, grace: std::time::Duration) -> bool {
-        let _ = self.runtime.interrupt_session(session_id).await;
-        self.runtime.manager.await_idle_timeout(session_id, grace).await.is_ok()
+        let deadline = tokio::time::Instant::now() + grace;
+        if self.runtime.interrupt_session(session_id).await.is_err() {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if self.runtime.manager.await_idle_timeout(session_id, remaining).await.is_err() {
+            return false;
+        }
+
+        loop {
+            if self.runtime.shell.list(Some(session_id)).await.iter().all(|job| !job.running()) {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10).min(deadline - now)).await;
+        }
     }
 
     /// Advances a durable cursor and returns the first terminal event after it.
@@ -517,14 +550,9 @@ impl<'a> RunService<'a> {
         session_id: &str,
         cursor: &mut ExecutionCursor,
     ) -> Result<Option<DurableTerminal>, String> {
-        if cursor.execution_id.is_none()
-            && let Some(submission_id) = cursor.submission_id.as_deref()
-        {
-            cursor.execution_id = self
-                .runtime
-                .manager
-                .submission_execution_id(session_id, submission_id)
-                .map_err(|error| error.to_string())?;
+        if let Some(submission_id) = cursor.submission_id.as_deref() {
+            cursor.execution_id =
+                self.current_submission_execution_id(session_id, submission_id)?;
         }
         let page = self
             .runtime
@@ -637,6 +665,14 @@ impl<'a> RunService<'a> {
                     {
                         cursor.execution_id = Some(seq);
                     }
+                }
+                if let Some(submission_id) = cursor.submission_id.as_deref() {
+                    // A delivery can be released after a pre-consumption
+                    // failure and later assigned to another execution. Keep
+                    // the live path aligned with the current durable inbox
+                    // owner before considering terminal or persistence events.
+                    cursor.execution_id =
+                        self.current_submission_execution_id(session_id, submission_id)?;
                 }
                 if is_terminal(&event.kind)
                     && (cursor.execution_id.is_none()
