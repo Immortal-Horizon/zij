@@ -1319,24 +1319,35 @@ async fn recovery_returns_a_candidate_until_the_host_resumes_it() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(|_, _| (200, stream_with_text("hi"))).await;
     let db = dir.path().join("zij.db");
-    let (manager, bus, store) = durable_manager(config_for(&server.url), &db, dir.path());
+    let session_id = {
+        let (manager, bus, store) = durable_manager(config_for(&server.url), &db, dir.path());
+        let session = manager.create(CreateOptions::default()).await.unwrap();
+        manager
+            .admit(
+                &session.id,
+                &neurust_core::session::PromptInput::new("resume this undelivered prompt"),
+                neurust_core::log::Delivery::Steer,
+            )
+            .unwrap()
+            .expect("pending input is durably admitted before the simulated crash");
+        // Exactly what a crash mid-turn leaves: the execution opened, nothing
+        // closed it. Shut down this manager before reopening the same store so
+        // recovery sees a process restart rather than its own live actor.
+        bus.publish(
+            neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+            Some(&session.id),
+            json!({}),
+        );
+        assert!(store.has_execution_claim(&session.id).unwrap());
+        let session_id = session.id;
+        manager.shutdown().await;
+        session_id
+    };
 
-    let session = manager.create(CreateOptions::default()).await.unwrap();
-    manager
-        .admit(
-            &session.id,
-            &neurust_core::session::PromptInput::new("resume this undelivered prompt"),
-            neurust_core::log::Delivery::Steer,
-        )
-        .unwrap()
-        .expect("pending input is durably admitted before the simulated crash");
-    // Exactly what a crash mid-turn leaves: the execution opened, nothing
-    // closed it.
-    bus.publish(neurust_core::bus::kind::SESSION_EXECUTION_STARTED, Some(&session.id), json!({}));
-    assert!(store.has_execution_claim(&session.id).unwrap());
-
+    let (manager, _bus, store) = durable_manager(config_for(&server.url), &db, dir.path());
     let recovered = manager.recover().await.unwrap();
     assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].session, session_id);
     assert!(!recovered[0].may_have_run_work);
     assert!(
         recovered[0].reason.contains("explicitly resume"),
@@ -1344,17 +1355,18 @@ async fn recovery_returns_a_candidate_until_the_host_resumes_it() {
         recovered[0].reason
     );
     assert!(
-        store.has_execution_claim(&session.id).unwrap(),
+        store.has_execution_claim(&session_id).unwrap(),
         "the candidate remains discoverable until host handoff"
     );
     assert_eq!(manager.recover().await.unwrap().len(), 1);
     manager.resume_recovery(&recovered[0]).await.unwrap();
-    manager.await_idle(&session.id).await.unwrap();
+    manager.await_idle(&session_id).await.unwrap();
     assert_eq!(
         store
-            .count_events_of_kind(&session.id, neurust_core::bus::kind::SESSION_EXECUTION_RECOVERED)
+            .count_events_of_kind(&session_id, neurust_core::bus::kind::SESSION_EXECUTION_STARTED,)
             .unwrap(),
-        1
+        2,
+        "recovery must persist a new execution start"
     );
 }
 

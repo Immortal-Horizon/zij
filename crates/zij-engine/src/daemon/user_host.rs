@@ -764,6 +764,34 @@ impl UserHost {
                 self.restore_task_tool_policies(&runtime).await?;
                 let recoveries = runtime.recover().await?;
                 for recovery in recoveries {
+                    if let Some(run) = self
+                        .store
+                        .task_run_for_session(&recovery.session)
+                        .map_err(|error| error.to_string())?
+                    {
+                        tracing::info!(
+                            target: "zij::daemon",
+                            session = %recovery.session,
+                            execution_id = recovery.execution_id,
+                            task_run = %run.id,
+                            state = ?run.state,
+                            "leaving scheduled execution recovery to the scheduler"
+                        );
+                        continue;
+                    }
+                    let session = runtime
+                        .store
+                        .session(&recovery.session)
+                        .map_err(|error| error.to_string())?;
+                    if session.as_ref().is_some_and(|session| session.parent_id.is_some()) {
+                        tracing::info!(
+                            target: "zij::daemon",
+                            session = %recovery.session,
+                            execution_id = recovery.execution_id,
+                            "leaving delegated execution recovery to its host owner"
+                        );
+                        continue;
+                    }
                     let action = if recovery.may_have_run_work || recovery.pending_inputs == 0 {
                         runtime.abandon_recovery(&recovery)?;
                         if recovery.may_have_run_work {

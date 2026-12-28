@@ -212,6 +212,30 @@ pub(super) async fn execute_claimed_task(
                 Some("scheduled prompt was delivered, but no matching terminal event was durable; inspect possible external effects before retrying".to_owned()),
             ));
         }
+        if item.delivered_at.is_none() && item.cancelled_at.is_none() {
+            // This code runs only after the scheduler has claimed the current
+            // occurrence, revalidated its generation and cancellation state,
+            // restored its policy/instructions, and started lease heartbeats.
+            // Only that owner may transfer an undelivered execution claim.
+            let recovery = match runtime.recover().await {
+                Ok(candidates) => candidates.into_iter().find(|candidate| {
+                    candidate.session == session.id
+                        && candidate.pending_input_id.as_deref() == Some(inbox_id.as_str())
+                        && !candidate.may_have_run_work
+                }),
+                Err(error) => {
+                    return fail(format!("cannot inspect scheduled recovery candidate: {error}"));
+                }
+            };
+            if let Some(recovery) = recovery
+                && let Err(error) = runtime.resume_recovery(&recovery).await
+            {
+                return Some((
+                    RunState::OutcomeUnknown,
+                    Some(format!("scheduler-owned recovery transfer failed: {error}")),
+                ));
+            }
+        }
     }
 
     let prompt = neurust_core::session::PromptInput {
@@ -231,9 +255,10 @@ pub(super) async fn execute_claimed_task(
         Err(error) => return fail(format!("cannot enqueue task prompt: {error}")),
     };
     let mut events = admission.events;
-    let mut replay_cursor = crate::run_service::ExecutionCursor::new(
+    let mut replay_cursor = crate::run_service::ExecutionCursor::for_submission(
         admission.replay_cursor,
         admission.admission_failure_sequence,
+        admission.submission_id.clone().unwrap_or_else(|| inbox_id.clone()),
     );
     loop {
         tokio::select! {
