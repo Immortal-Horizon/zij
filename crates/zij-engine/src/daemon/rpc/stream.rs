@@ -74,9 +74,10 @@ where
         return Ok(());
     }
 
-    let mut replay_cursor = crate::run_service::ExecutionCursor::new(
+    let mut replay_cursor = crate::run_service::ExecutionCursor::for_submission(
         started.replay_cursor,
         started.admission_failure_sequence,
+        started.submission_id.clone(),
     );
     let run_service = crate::run_service::RunService::new(&_runtime);
     loop {

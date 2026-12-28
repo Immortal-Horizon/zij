@@ -40,6 +40,7 @@ pub struct RunAdmission {
     pub replay_cursor: i64,
     pub admission_failure_sequence: u64,
     pub has_active_turn: bool,
+    pub submission_id: Option<String>,
 }
 
 pub struct DurableTerminal {
@@ -56,11 +57,30 @@ pub struct ExecutionCursor {
     sequence: i64,
     admission_failure_sequence: u64,
     execution_id: Option<i64>,
+    submission_id: Option<String>,
 }
 
 impl ExecutionCursor {
     pub fn new(after: i64, admission_failure_sequence: u64) -> Self {
-        Self { sequence: after, admission_failure_sequence, execution_id: None }
+        Self {
+            sequence: after,
+            admission_failure_sequence,
+            execution_id: None,
+            submission_id: None,
+        }
+    }
+
+    pub fn for_submission(
+        after: i64,
+        admission_failure_sequence: u64,
+        submission_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            sequence: after,
+            admission_failure_sequence,
+            execution_id: None,
+            submission_id: Some(submission_id.into()),
+        }
     }
 }
 
@@ -100,6 +120,7 @@ pub struct StartedExecution {
     pub has_turn: bool,
     pub replay_cursor: i64,
     pub admission_failure_sequence: u64,
+    pub submission_id: String,
 }
 
 struct SubmissionOwner {
@@ -218,6 +239,7 @@ impl<'a> RunService<'a> {
                 has_turn: false,
                 replay_cursor,
                 admission_failure_sequence: self.runtime.bus.persistence_failure_sequence(),
+                submission_id,
             });
         }
 
@@ -247,7 +269,7 @@ impl<'a> RunService<'a> {
             }
         }
         let input = PromptInput {
-            id: Some(submission_id),
+            id: Some(submission_id.clone()),
             text,
             agent: request.agent.map(str::to_owned),
             ..Default::default()
@@ -268,6 +290,7 @@ impl<'a> RunService<'a> {
             has_turn: admitted.has_active_turn,
             replay_cursor: admitted.replay_cursor,
             admission_failure_sequence: admitted.admission_failure_sequence,
+            submission_id,
         })
     }
 
@@ -449,6 +472,7 @@ impl<'a> RunService<'a> {
             replay_cursor,
             admission_failure_sequence,
             has_active_turn: manager.is_running(session_id) || pending_duplicate,
+            submission_id,
         })
     }
 
@@ -493,6 +517,15 @@ impl<'a> RunService<'a> {
         session_id: &str,
         cursor: &mut ExecutionCursor,
     ) -> Result<Option<DurableTerminal>, String> {
+        if cursor.execution_id.is_none()
+            && let Some(submission_id) = cursor.submission_id.as_deref()
+        {
+            cursor.execution_id = self
+                .runtime
+                .manager
+                .submission_execution_id(session_id, submission_id)
+                .map_err(|error| error.to_string())?;
+        }
         let page = self
             .runtime
             .manager
@@ -500,14 +533,16 @@ impl<'a> RunService<'a> {
             .map_err(|error| error.to_string())?;
         for event in page.events {
             cursor.sequence = cursor.sequence.max(event.seq);
-            if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
+            let payload = serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+            if cursor.submission_id.is_none()
+                && event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
                 && cursor.execution_id.is_none()
             {
                 cursor.execution_id = Some(event.seq);
                 continue;
             }
             if is_terminal(&event.kind) {
-                let data = serde_json::from_str(&event.payload).unwrap_or(serde_json::Value::Null);
+                let data = payload;
                 if data.get("execution_id").and_then(serde_json::Value::as_i64)
                     != cursor.execution_id
                     || cursor.execution_id.is_none()
@@ -580,6 +615,10 @@ impl<'a> RunService<'a> {
     ) -> Result<ExecutionObservation, String> {
         const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
+        if let Some(observation) = self.poll_observation(session_id, cursor)? {
+            return Ok(observation);
+        }
+
         match tokio::time::timeout(RECONCILE_INTERVAL, events.recv()).await {
             Err(_) => Ok(self
                 .poll_observation(session_id, cursor)?
@@ -592,7 +631,8 @@ impl<'a> RunService<'a> {
                 }
                 if let Some(seq) = event.seq {
                     cursor.sequence = cursor.sequence.max(seq);
-                    if event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
+                    if cursor.submission_id.is_none()
+                        && event.kind == neurust_core::bus::kind::SESSION_EXECUTION_STARTED
                         && cursor.execution_id.is_none()
                     {
                         cursor.execution_id = Some(seq);

@@ -1371,8 +1371,10 @@ mod tests {
         assert_eq!(terminal.kind, neurust_core::bus::kind::SESSION_EXECUTION_INTERRUPTED);
         assert_eq!(terminal.data["reason"], "simulated lost broadcast");
 
-        // A later durable success must never satisfy a cursor that is still
-        // waiting for an earlier execution whose terminal write was lost.
+        // An unresolved start owns the session claim, so a later ordinary
+        // start cannot replace it. Once the host persists an unknown terminal
+        // outcome, a new execution may start; the earlier cursor must still
+        // resolve to its own outcome rather than that later success.
         let mut unresolved = crate::run_service::ExecutionCursor::new(
             terminal.seq,
             runtime.bus.persistence_failure_sequence(),
@@ -1385,6 +1387,29 @@ mod tests {
                 serde_json::json!({}),
             )
             .expect("first execution start");
+        assert!(
+            runtime
+                .bus
+                .publish_checked(
+                    neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                    &session.id,
+                    serde_json::json!({}),
+                )
+                .is_err(),
+            "an ordinary start must not replace an unresolved claim"
+        );
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                &session.id,
+                serde_json::json!({
+                    "execution_id": first,
+                    "outcome": "unknown",
+                    "error": "simulated lost terminal persistence",
+                }),
+            )
+            .expect("the host records the uncertain terminal outcome");
         let second = runtime
             .bus
             .publish_checked(
@@ -1392,7 +1417,7 @@ mod tests {
                 &session.id,
                 serde_json::json!({}),
             )
-            .expect("second execution start");
+            .expect("a new execution may start after the first is resolved");
         runtime
             .bus
             .publish_checked(
@@ -1402,10 +1427,12 @@ mod tests {
             )
             .expect("second execution terminal");
         assert_ne!(first, second);
-        assert!(
-            service.poll_terminal(&session.id, &mut unresolved).unwrap().is_none(),
-            "later success must not be attributed to the unresolved first execution"
-        );
+        let first_terminal = service
+            .poll_terminal(&session.id, &mut unresolved)
+            .expect("reconcile the first execution")
+            .expect("the first execution has an explicit unknown outcome");
+        assert_eq!(first_terminal.data["execution_id"], first);
+        assert_eq!(first_terminal.data["outcome"], "unknown");
     }
 
     #[tokio::test]
