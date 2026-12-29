@@ -137,7 +137,7 @@ impl<'a> RunService<'a> {
         self.runtime.bus.subscribe()
     }
 
-    fn current_submission_execution_id(
+    pub(crate) fn current_submission_execution_id(
         &self,
         session_id: &str,
         submission_id: &str,
@@ -541,6 +541,36 @@ impl<'a> RunService<'a> {
         }
     }
 
+    /// Stops one exact durable execution and confirms its session-owned shell
+    /// jobs have stopped. A stale execution ID is never allowed to interrupt
+    /// whatever work currently occupies the session.
+    pub async fn interrupt_execution_and_wait(
+        &self,
+        session_id: &str,
+        execution_id: i64,
+        grace: std::time::Duration,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + grace;
+        match self.runtime.interrupt_execution(session_id, execution_id).await {
+            Ok(true) => {}
+            Ok(false) | Err(_) => return false,
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if self.runtime.manager.await_idle_timeout(session_id, remaining).await.is_err() {
+            return false;
+        }
+        loop {
+            if self.runtime.shell.list(Some(session_id)).await.iter().all(|job| !job.running()) {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10).min(deadline - now)).await;
+        }
+    }
+
     /// Advances a durable cursor and returns the first terminal event after it.
     /// Live broadcasts keep output responsive; this replay check lets callers
     /// reconcile a lost terminal notification and finish instead of waiting
@@ -550,10 +580,6 @@ impl<'a> RunService<'a> {
         session_id: &str,
         cursor: &mut ExecutionCursor,
     ) -> Result<Option<DurableTerminal>, String> {
-        if let Some(submission_id) = cursor.submission_id.as_deref() {
-            cursor.execution_id =
-                self.current_submission_execution_id(session_id, submission_id)?;
-        }
         let page = self
             .runtime
             .manager
@@ -571,6 +597,16 @@ impl<'a> RunService<'a> {
             }
             if is_terminal(&event.kind) {
                 let data = payload;
+                // Resolve the durable owner after reading the page. A release
+                // can race the replay and make the old terminal irrelevant;
+                // a pending submission can also be delivered and finish while
+                // this page is being read. The final owner snapshot is the
+                // linearization point for associating a terminal with a
+                // submission.
+                if let Some(submission_id) = cursor.submission_id.as_deref() {
+                    cursor.execution_id =
+                        self.current_submission_execution_id(session_id, submission_id)?;
+                }
                 if data.get("execution_id").and_then(serde_json::Value::as_i64)
                     != cursor.execution_id
                     || cursor.execution_id.is_none()
@@ -579,6 +615,10 @@ impl<'a> RunService<'a> {
                 }
                 return Ok(Some(DurableTerminal { seq: event.seq, kind: event.kind, data }));
             }
+        }
+        if let Some(submission_id) = cursor.submission_id.as_deref() {
+            cursor.execution_id =
+                self.current_submission_execution_id(session_id, submission_id)?;
         }
         cursor.sequence = cursor.sequence.max(page.cursor);
         Ok(None)

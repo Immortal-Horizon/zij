@@ -165,7 +165,13 @@ pub(super) async fn execute_claimed_task(
         Ok(json) => json,
         Err(error) => return fail(error.to_string()),
     };
-    match state.store.set_task_run_session(claim, &session.id, &policy_json) {
+    match state.store.set_task_run_session(
+        claim,
+        &session.id,
+        &policy_json,
+        neurust_store::store::now_ms(),
+        TASK_RUN_LEASE_SECONDS,
+    ) {
         Ok(true) => {}
         Ok(false) => return None,
         Err(error) => return fail(format!("cannot persist task session: {error}")),
@@ -228,7 +234,14 @@ pub(super) async fn execute_claimed_task(
                 }
             };
             if let Some(recovery) = recovery
-                && let Err(error) = runtime.resume_recovery(&recovery).await
+                && let Err(error) = runtime
+                    .resume_scheduled_recovery(
+                        &recovery,
+                        claim,
+                        TASK_RUN_LEASE_SECONDS,
+                        neurust_store::store::now_ms(),
+                    )
+                    .await
             {
                 return Some((
                     RunState::OutcomeUnknown,
@@ -254,6 +267,31 @@ pub(super) async fn execute_claimed_task(
         Ok(admission) => admission,
         Err(error) => return fail(format!("cannot enqueue task prompt: {error}")),
     };
+    // Recovery may have completed before admission captured its replay cursor.
+    // Resolve the durable submission owner now, then look up that exact
+    // execution outcome before entering forward-only replay.
+    if let Some(execution_id) =
+        match run_service.current_submission_execution_id(&session.id, &inbox_id) {
+            Ok(execution_id) => execution_id,
+            Err(error) => {
+                return Some((
+                    RunState::OutcomeUnknown,
+                    Some(format!("cannot resolve scheduled submission owner: {error}")),
+                ));
+            }
+        }
+    {
+        match run_service.execution_outcome(&session.id, execution_id) {
+            Ok(Some(outcome)) => return Some(task_execution_outcome(outcome)),
+            Ok(None) => {}
+            Err(error) => {
+                return Some((
+                    RunState::OutcomeUnknown,
+                    Some(format!("cannot resolve scheduled execution outcome: {error}")),
+                ));
+            }
+        }
+    }
     let mut events = admission.events;
     let mut replay_cursor = crate::run_service::ExecutionCursor::for_submission(
         admission.replay_cursor,
@@ -265,8 +303,10 @@ pub(super) async fn execute_claimed_task(
             biased;
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
-                    let stopped = run_service.interrupt_and_wait(
+                    let stopped = interrupt_task_submission_and_wait(
+                        &run_service,
                         &session.id,
+                        &inbox_id,
                         std::time::Duration::from_secs(5),
                     ).await;
                     return Some(shutdown_task_outcome(stopped));
@@ -288,8 +328,10 @@ pub(super) async fn execute_claimed_task(
                         return Some(task_terminal_result(&terminal.kind, &terminal.data));
                     }
                     Ok(crate::run_service::ExecutionObservation::Gap { .. }) => {
-                        let _ = run_service.interrupt_and_wait(
+                        let _ = interrupt_task_submission_and_wait(
+                            &run_service,
                             &session.id,
+                            &inbox_id,
                             std::time::Duration::from_secs(5),
                         ).await;
                         return Some((RunState::OutcomeUnknown, Some(
@@ -297,17 +339,23 @@ pub(super) async fn execute_claimed_task(
                         )));
                     }
                     Ok(crate::run_service::ExecutionObservation::Closed) => {
-                        let _ = run_service
-                            .interrupt_and_wait(&session.id, std::time::Duration::from_secs(5))
-                            .await;
+                        let _ = interrupt_task_submission_and_wait(
+                            &run_service,
+                            &session.id,
+                            &inbox_id,
+                            std::time::Duration::from_secs(5),
+                        ).await;
                         return Some((RunState::OutcomeUnknown, Some(
                             "task event stream closed before completion".to_owned(),
                         )));
                     }
                     Err(error) => {
-                        let _ = run_service
-                            .interrupt_and_wait(&session.id, std::time::Duration::from_secs(5))
-                            .await;
+                        let _ = interrupt_task_submission_and_wait(
+                            &run_service,
+                            &session.id,
+                            &inbox_id,
+                            std::time::Duration::from_secs(5),
+                        ).await;
                         return Some((RunState::OutcomeUnknown, Some(
                             format!("cannot reconcile task outcome: {error}"),
                         )));
@@ -315,7 +363,12 @@ pub(super) async fn execute_claimed_task(
                 }
             }
             _ = tokio::time::sleep_until(deadline) => {
-                let stopped = run_service.interrupt_and_wait(&session.id, std::time::Duration::from_secs(5)).await;
+                let stopped = interrupt_task_submission_and_wait(
+                    &run_service,
+                    &session.id,
+                    &inbox_id,
+                    std::time::Duration::from_secs(5),
+                ).await;
                 if stopped {
                     return Some((RunState::TimedOut, Some(format!("task exceeded its {} second timeout", task.timeout_seconds))));
                 }
@@ -328,17 +381,21 @@ pub(super) async fn execute_claimed_task(
                 match state.store.renew_task_run_claim(claim, neurust_store::store::now_ms(), TASK_RUN_LEASE_SECONDS) {
                     Ok(true) => {}
                     Ok(false) => {
-                        let stopped = run_service
-                            .interrupt_and_wait(
-                                &session.id,
-                                std::time::Duration::from_secs(5),
-                            )
-                            .await;
+                        let stopped = interrupt_task_submission_and_wait(
+                            &run_service,
+                            &session.id,
+                            &inbox_id,
+                            std::time::Duration::from_secs(5),
+                        ).await;
                         return task_lease_loss_outcome(stopped);
                     }
                     Err(error) => {
-                        let _ = run_service.interrupt_and_wait(&session.id, std::time::Duration::from_secs(5)).await;
-                        return Some((RunState::OutcomeUnknown, Some(format!("task lease renewal failed: {error}"))));
+                        tracing::warn!(
+                            target: "zij::scheduler",
+                            run = %claim.run.id,
+                            %error,
+                            "task lease renewal failed; continuing until ownership can be resolved"
+                        );
                     }
                 }
             }
@@ -361,6 +418,29 @@ fn task_lease_loss_outcome(
                 .to_owned(),
         ),
     ))
+}
+
+async fn interrupt_task_submission_and_wait(
+    run_service: &crate::run_service::RunService<'_>,
+    session_id: &str,
+    submission_id: &str,
+    grace: std::time::Duration,
+) -> bool {
+    let execution_id = match run_service.current_submission_execution_id(session_id, submission_id)
+    {
+        Ok(Some(execution_id)) => execution_id,
+        Ok(None) => return true,
+        Err(error) => {
+            tracing::warn!(
+                target: "zij::scheduler",
+                %error,
+                session = %session_id,
+                "cannot resolve scheduled execution before interruption"
+            );
+            return false;
+        }
+    };
+    run_service.interrupt_execution_and_wait(session_id, execution_id, grace).await
 }
 
 fn is_terminal_execution_event(kind: &str) -> bool {
@@ -443,6 +523,7 @@ mod tests {
         shutdown_task_outcome, task_execution_outcome, task_lease_loss_outcome,
         task_terminal_result,
     };
+    use crate::daemon::scheduler::TASK_RUN_LEASE_SECONDS;
     use neurust_store::scheduled_tasks::{Definition, Run, RunState};
 
     #[test]
@@ -534,7 +615,13 @@ mod tests {
         assert!(error.as_deref().unwrap().contains("did not stop"));
         assert!(
             store
-                .finish_task_run(&claim, outcome, 100_001, error.as_deref())
+                .finish_task_run(
+                    &claim,
+                    outcome,
+                    100_001,
+                    error.as_deref(),
+                    TASK_RUN_LEASE_SECONDS,
+                )
                 .expect("persist uncertain outcome")
         );
         assert!(

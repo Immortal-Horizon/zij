@@ -945,6 +945,50 @@ impl Runtime {
         self.manager.resume_recovery(recovery).await.map_err(|error| error.to_string())
     }
 
+    /// Transfers a scheduled recovery claim only while the supplied task lease
+    /// is still current, then starts the actor under the transferred execution
+    /// identity. Neurust and scheduler ownership are checked in one store
+    /// transaction before the actor is started.
+    pub async fn resume_scheduled_recovery(
+        &self,
+        recovery: &Recovery,
+        task_claim: &neurust_store::scheduled_tasks::Claim,
+        lease_seconds: i64,
+        now: i64,
+    ) -> Result<i64, String> {
+        let pending_input_id = recovery
+            .pending_input_id
+            .as_deref()
+            .ok_or_else(|| "scheduled recovery has no pending input".to_owned())?;
+        let payload = serde_json::json!({
+            "recovered_from": recovery.execution_id,
+            "cause": "scheduled_task_recovery",
+        })
+        .to_string();
+        let started = self
+            .store
+            .resume_scheduled_execution_claim(
+                task_claim,
+                neurust_store::execution::ScheduledExecutionRecovery {
+                    session_id: &recovery.session,
+                    lease_seconds,
+                    now,
+                    expected_execution_id: recovery.execution_id,
+                    pending_input_id,
+                    payload: &payload,
+                },
+            )
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                "scheduled task lease or execution recovery claim is no longer current".to_owned()
+            })?;
+        self.manager
+            .start_recovered_execution(recovery, started.seq)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(started.seq)
+    }
+
     /// Explicitly abandons a recovery candidate, retaining uncertainty if its
     /// prompt may already have produced external effects.
     pub fn abandon_recovery(&self, recovery: &Recovery) -> Result<(), String> {
@@ -958,6 +1002,25 @@ impl Runtime {
         let interrupt_result = self.manager.interrupt(session_id).await;
         let _ = self.shell.kill_session(session_id).await;
         interrupt_result.map_err(|error| error.to_string())
+    }
+
+    /// Interrupts the session only if the specified durable execution still
+    /// owns its live actor. Used when a scheduled worker loses its occurrence
+    /// lease so it cannot stop a replacement execution in the same session.
+    pub async fn interrupt_execution(
+        &self,
+        session_id: &str,
+        execution_id: i64,
+    ) -> Result<bool, String> {
+        let interrupted = self
+            .manager
+            .interrupt_execution(session_id, execution_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if interrupted {
+            let _ = self.shell.kill_session(session_id).await;
+        }
+        Ok(interrupted)
     }
 
     /// Execute one checkpoint operation in the verified worker sandbox.

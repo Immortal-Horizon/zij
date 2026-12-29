@@ -1436,6 +1436,161 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn submission_replay_tracks_current_owner_across_release_and_completion() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let state = UserHost {
+            identity: Arc::new(zij_config::identity::identity()),
+            owner_uid: None,
+            store: Arc::new(neurust_store::Store::memory().expect("shared store")),
+            workspace_hosts: WorkspaceHostRegistry::default(),
+            credential_broker: tokio::sync::Mutex::default(),
+            tasks: tokio::sync::RwLock::new(TaskSnapshot {
+                generation: 0,
+                config: crate::scheduled_tasks::TaskFile::default(),
+                last_error: None,
+            }),
+        };
+        let runtime = state
+            .runtime(&workspace.path().to_string_lossy(), "terminal")
+            .await
+            .expect("workspace runtime");
+        let session = runtime
+            .manager
+            .create(neurust_core::session::CreateOptions::default())
+            .await
+            .expect("session");
+        let service = crate::run_service::RunService::new(&runtime);
+        runtime
+            .store
+            .admit_inbox(
+                "submission_retry",
+                &session.id,
+                "prompt",
+                r#"{"text":"retry me"}"#,
+                None,
+                neurust_core::log::Delivery::Queue,
+                1,
+            )
+            .expect("admit stable submission");
+
+        let first = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("first execution");
+        assert!(
+            runtime
+                .store
+                .deliver_inbox_for_execution("submission_retry", &session.id, first, 2)
+                .expect("first delivery")
+        );
+        let mut retry_cursor =
+            crate::run_service::ExecutionCursor::for_submission(0, 0, "submission_retry");
+        assert!(
+            runtime
+                .store
+                .release_inbox_for_execution("submission_retry", &session.id, first)
+                .expect("release before input application")
+        );
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_FAILED,
+                &session.id,
+                serde_json::json!({"execution_id": first, "error": "pre-apply failure"}),
+            )
+            .expect("first terminal event");
+        assert!(
+            service
+                .poll_terminal(&session.id, &mut retry_cursor)
+                .expect("replay released submission")
+                .is_none(),
+            "the old terminal cannot own an input that is pending again"
+        );
+
+        let second = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("second execution");
+        assert!(
+            runtime
+                .store
+                .deliver_inbox_for_execution("submission_retry", &session.id, second, 3)
+                .expect("redelivery")
+        );
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                &session.id,
+                serde_json::json!({"execution_id": second}),
+            )
+            .expect("second terminal event");
+        assert!(
+            service
+                .poll_terminal(&session.id, &mut retry_cursor)
+                .expect("replay redelivered submission")
+                .is_some_and(|terminal| {
+                    terminal.data["execution_id"] == second
+                        && terminal.kind == neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED
+                })
+        );
+
+        runtime
+            .store
+            .admit_inbox(
+                "submission_during_replay",
+                &session.id,
+                "prompt",
+                r#"{"text":"finish quickly"}"#,
+                None,
+                neurust_core::log::Delivery::Queue,
+                4,
+            )
+            .expect("admit another stable submission");
+        let mut pending_cursor = crate::run_service::ExecutionCursor::for_submission(
+            runtime.manager.replay_cursor(&session.id).expect("pre-execution cursor"),
+            0,
+            "submission_during_replay",
+        );
+        let third = runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_STARTED,
+                &session.id,
+                serde_json::json!({}),
+            )
+            .expect("third execution");
+        assert!(
+            runtime
+                .store
+                .deliver_inbox_for_execution("submission_during_replay", &session.id, third, 5)
+                .expect("third delivery")
+        );
+        runtime
+            .bus
+            .publish_checked(
+                neurust_core::bus::kind::SESSION_EXECUTION_SUCCEEDED,
+                &session.id,
+                serde_json::json!({"execution_id": third}),
+            )
+            .expect("third terminal event");
+        assert!(
+            service
+                .poll_terminal(&session.id, &mut pending_cursor)
+                .expect("pending owner is rechecked after replay")
+                .is_some_and(|terminal| terminal.data["execution_id"] == third)
+        );
+    }
+
+    #[tokio::test]
     async fn run_service_resolves_an_execution_by_id_across_history_pages() {
         let workspace = tempfile::tempdir().expect("temporary workspace");
         let state = UserHost {
@@ -1787,7 +1942,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_shutdown_cancels_scheduled_occurrence_for_manual_retry() {
+    fn shutdown_outcome_distinguishes_stopped_from_uncertain_workers() {
         use neurust_store::scheduled_tasks::RunState;
 
         let (stopped_state, stopped_reason) = shutdown_task_outcome(true);
@@ -1795,8 +1950,8 @@ mod tests {
         assert!(stopped_reason.unwrap().contains("retry it manually"));
 
         let (uncertain_state, uncertain_reason) = shutdown_task_outcome(false);
-        assert_eq!(uncertain_state, RunState::Cancelled);
-        assert!(uncertain_reason.unwrap().contains("requires inspection"));
+        assert_eq!(uncertain_state, RunState::OutcomeUnknown);
+        assert!(uncertain_reason.unwrap().contains("inspect possible external effects"));
     }
 
     #[cfg(target_os = "linux")]
@@ -1807,11 +1962,12 @@ mod tests {
         let workspace = tempfile::tempdir().expect("temporary workspace");
         let store = Arc::new(scheduler_store(workspace.path()));
         assert_eq!(record_due_task_occurrences(&store, 60_000).expect("due occurrence"), 1);
+        let claimed_at = neurust_store::store::now_ms();
         let claim = store
             .claim_task_run(
                 "task_nightly_g1_60000",
                 "shutdown-test",
-                60_000,
+                claimed_at,
                 TASK_RUN_LEASE_SECONDS,
             )
             .expect("claim occurrence")
@@ -1838,11 +1994,22 @@ mod tests {
         assert!(error.expect("cancellation reason").contains("retry it manually"));
         assert!(
             store
-                .finish_task_run(&claim, terminal, 60_001, Some("clean shutdown"))
+                .finish_task_run(
+                    &claim,
+                    terminal,
+                    neurust_store::store::now_ms(),
+                    Some("clean shutdown"),
+                    TASK_RUN_LEASE_SECONDS,
+                )
                 .expect("persist cancellation")
         );
         assert_eq!(store.task_run(&claim.run.id).unwrap().unwrap().state, RunState::Cancelled);
-        assert!(store.claimable_task_runs(60_001, TASK_RUN_LEASE_SECONDS, 10).unwrap().is_empty());
+        assert!(
+            store
+                .claimable_task_runs(neurust_store::store::now_ms(), TASK_RUN_LEASE_SECONDS, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn scheduler_store(workspace: &std::path::Path) -> neurust_store::Store {

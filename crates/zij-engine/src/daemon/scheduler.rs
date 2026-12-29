@@ -441,6 +441,8 @@ pub(super) fn launch_claimable_task_runs(
                 match state.store.release_task_run_for_recovery(
                     &claim,
                     "daemon stopped the worker before a terminal result was committed",
+                    neurust_store::store::now_ms(),
+                    TASK_RUN_LEASE_SECONDS,
                 ) {
                     Ok(true) => tracing::info!(target: "zij::scheduler", run = %run_id, "stopped task run queued for recovery"),
                     Ok(false) => tracing::warn!(target: "zij::scheduler", run = %run_id, "task run lost its lease; recovery left to the current owner"),
@@ -453,6 +455,7 @@ pub(super) fn launch_claimable_task_runs(
                 terminal,
                 neurust_store::store::now_ms(),
                 error.as_deref(),
+                TASK_RUN_LEASE_SECONDS,
             ) {
                 Ok(true) => tracing::info!(target: "zij::scheduler", run = %run_id, state = ?terminal, "scheduled task finished"),
                 Ok(false) => tracing::warn!(target: "zij::scheduler", run = %run_id, "stale task worker could not record its result"),
