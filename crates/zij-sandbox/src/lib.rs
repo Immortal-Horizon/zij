@@ -1,12 +1,20 @@
-//! Portable Zij Agent sandbox service contracts and shared workspace policy.
+//! Backend-agnostic sandbox plans and execution contracts.
 //!
-//! Platform launchers live in `zij-sandbox-linux`,
-//! `zij-sandbox-bsd`, and `zij-sandbox-windows`. Daemon policy and
-//! user/session state stay in `zij-engine`; platform adapters receive the
-//! state paths and admitted grants needed for each worker.
+//! Layers describe intent, `SandboxComposer` resolves a deterministic plan, and
+//! platform crates enforce that plan. The core crate deliberately contains no
+//! operating-system `unsafe` code.
 
-// Worker launch code contains the audited OS calls used by the sandbox backends.
+mod layers;
+mod noop;
+mod types;
+
+pub use layers::*;
+pub use noop::*;
+pub use types::*;
+
+// The legacy worker admission helpers remain public while execution surfaces
+// migrate to the composable plan API.
 #[doc(hidden)]
 pub mod sandbox_fd_manifest;
-#[allow(unsafe_code)]
+#[doc(hidden)]
 pub mod worker_sandbox;

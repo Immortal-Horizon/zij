@@ -10612,8 +10612,10 @@ version = "2.0.0"
 dependencies = [
  "futures-util",
  "neurust-core",
+ "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "zij-tools",
 ]
 
