@@ -35,6 +35,7 @@ pub mod project_init;
 pub mod provider_health;
 pub mod run_service;
 pub mod runtime;
+pub mod sandbox_runner;
 pub mod scheduled_tasks;
 mod shell_policy;
 mod tool_output_store;

@@ -10,6 +10,7 @@ description = "Windows AppContainer worker launcher and broker transport for Zij
 [target.'cfg(windows)'.dependencies]
 neurust-core.workspace = true
 zij-tools.workspace = true
+zij-sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

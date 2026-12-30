@@ -42,3 +42,32 @@ const FILESYSTEM_WORKERS: &[&str] = &[
 pub fn is_bsd_filesystem_tool(name: &str) -> bool {
     FILESYSTEM_WORKERS.contains(&name)
 }
+
+/// BSD plan backend while native jail/Capsicum composition is on hold.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BsdNoopBackend;
+
+impl zij_sandbox::SandboxBackend for BsdNoopBackend {
+    fn capabilities(&self) -> zij_sandbox::BackendCapabilities {
+        zij_sandbox::BackendCapabilities {
+            name: "noop".into(),
+            synthetic_root: false,
+            pid_isolation: false,
+            resource_limits: false,
+            deficiency_note: Some(
+                "Native BSD/jail sandbox backend is currently on hold; running via noop backend."
+                    .into(),
+            ),
+        }
+    }
+    fn validate(&self, plan: &zij_sandbox::SandboxPlan) -> Result<(), zij_sandbox::SandboxError> {
+        zij_sandbox::NoopBackend.validate(plan)
+    }
+    fn spawn(
+        &self,
+        plan: &zij_sandbox::SandboxPlan,
+        stdio: zij_sandbox::StdioConfig,
+    ) -> Result<zij_sandbox::SandboxedChild, zij_sandbox::SandboxError> {
+        zij_sandbox::NoopBackend.spawn(plan, stdio)
+    }
+}
