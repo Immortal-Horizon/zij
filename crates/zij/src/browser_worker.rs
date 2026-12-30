@@ -7,16 +7,8 @@ use neurust_worker::{read_request, write_response};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::Arc;
-#[cfg(any(target_os = "linux", windows))]
 use std::time::Duration;
 use tokio::io::{stdin, stdout};
-use zij_tools::worker_runtime::WorkerBrokerConnector;
-
-#[cfg(windows)]
-use tokio::runtime::Handle;
-#[cfg(windows)]
-use zij_browser::{ResourceBroker, ResourceRequest, ResourceResponse};
 
 const WORKER_ID: &str = "zij.browser";
 const MAX_TOOL_TEXT_BYTES: usize = 1024 * 1024;
@@ -39,6 +31,8 @@ fn default_method() -> String {
 }
 
 /// Runs the one-shot Servo worker over the daemon's bounded worker protocol.
+/// The selected OS sandbox owns filesystem isolation; network requests are
+/// direct and intentionally include loopback.
 pub async fn run_stdio() -> Result<(), String> {
     let mut input = stdin();
     let request = read_request(&mut input).await?;
@@ -82,10 +76,6 @@ async fn run_browser_request(
             "browser worker must not receive workspace access".into(),
         ));
     }
-    if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
-        return Err((WorkerFailureKind::Setup, "browser worker requires an OS sandbox".into()));
-    }
-    let network_scope = request.capabilities.network_scope.unwrap_or_default();
     let parsed: BrowserInput = serde_json::from_value(request.input.clone()).map_err(|error| {
         (WorkerFailureKind::Setup, format!("browser input is invalid: {error}"))
     })?;
@@ -116,45 +106,21 @@ async fn run_browser_request(
         if parsed.headers.len() > 64 {
             return Err((WorkerFailureKind::Setup, "too many browser request headers".into()));
         }
-        let raw = ResourceRequest {
+        let raw = zij_browser::ResourceRequest {
             url: browser_request.url.clone(),
             method: parsed.method,
             headers: parsed.headers.into_iter().collect(),
             body: browser_request.body.unwrap_or_default().into_bytes(),
             redirect_index: 0,
         };
-        let response = {
-            #[cfg(target_os = "linux")]
-            {
-                raw_request_linux(
-                    raw,
-                    network_scope,
-                    &request.execution_id,
-                    request.fence_generation,
-                    timeout_ms,
-                )
-                .await?
-            }
-            #[cfg(windows)]
-            {
-                raw_request_windows(
-                    raw,
-                    network_scope,
-                    &request.execution_id,
-                    request.fence_generation,
-                    timeout_ms,
-                )
-                .await?
-            }
-            #[cfg(not(any(target_os = "linux", windows)))]
-            {
-                let _ = (raw, network_scope, timeout_ms);
-                return Err((
-                    WorkerFailureKind::Setup,
-                    "raw browser requests are unavailable on this platform".into(),
-                ));
-            }
-        };
+        let response = tokio::task::spawn_blocking(move || {
+            let mut client =
+                zij_browser::DirectResourceBroker::new(Duration::from_millis(timeout_ms))?;
+            zij_browser::request_raw(raw, &mut client)
+        })
+        .await
+        .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
+        .map_err(|error| (WorkerFailureKind::Tool, error))?;
         let mut body = String::from_utf8_lossy(&response.body).into_owned();
         truncate_utf8(&mut body, max_text_bytes);
         return Ok(ToolOutput {
@@ -163,49 +129,17 @@ async fn run_browser_request(
                 browser_request.url, browser_request.method, response.status, body
             ),
             attachments: Vec::new(),
-            metadata: json!({
-                "url": browser_request.url,
-                "method": browser_request.method,
-                "status": response.status,
-            }),
+            metadata: json!({"url": browser_request.url, "method": browser_request.method, "status": response.status, "network": "direct"}),
         });
     }
 
-    #[cfg(target_os = "linux")]
-    let snapshot = match network_scope {
-        neurust_core::permission::NetworkScope::BrokeredDestinations => {
-            retrieve_with_linux_broker(
-                browser_request,
-                &request.execution_id,
-                request.fence_generation,
-                timeout_ms,
-            )
-            .await?
-        }
-        scope @ (neurust_core::permission::NetworkScope::DirectPublic
-        | neurust_core::permission::NetworkScope::PrivateOnly
-        | neurust_core::permission::NetworkScope::Unrestricted) => {
-            retrieve_with_linux_direct(browser_request, scope, timeout_ms).await?
-        }
-    };
-    #[cfg(windows)]
-    let snapshot = retrieve_with_windows_scope(
-        browser_request,
-        network_scope,
-        &request.execution_id,
-        request.fence_generation,
-        timeout_ms,
-    )
-    .await?;
-    #[cfg(not(any(target_os = "linux", windows)))]
-    let snapshot = {
-        let _ = (browser_request, network_scope, timeout_ms);
-        return Err((
-            WorkerFailureKind::Setup,
-            "the browser worker has no verified sandbox backend on this platform".into(),
-        ));
-    };
-
+    let snapshot = tokio::task::spawn_blocking(move || {
+        let client = zij_browser::DirectResourceBroker::new(Duration::from_millis(timeout_ms))?;
+        zij_browser::retrieve_with_servo(browser_request, client)
+    })
+    .await
+    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
+    .map_err(|error| (WorkerFailureKind::Tool, error))?;
     let title = strip_controls(&snapshot.title);
     let text = strip_controls(&snapshot.text);
     let output_text = if title.is_empty() {
@@ -222,280 +156,8 @@ async fn run_browser_request(
     Ok(ToolOutput {
         text: output_text,
         attachments: Vec::new(),
-        metadata: json!({
-            "requested_url": snapshot.requested_url,
-            "final_url": snapshot.final_url,
-            "status": snapshot.status,
-            "title": title,
-            "resource_count": snapshot.resource_count,
-        }),
+        metadata: json!({"requested_url": snapshot.requested_url, "final_url": snapshot.final_url, "status": snapshot.status, "title": title, "resource_count": snapshot.resource_count, "network": "direct"}),
     })
-}
-
-#[cfg(target_os = "linux")]
-async fn retrieve_with_linux_broker(
-    request: zij_browser::BrowserRequest,
-    execution_id: &str,
-    fence_generation: u64,
-    timeout_ms: u64,
-) -> Result<zij_browser::PageSnapshot, (WorkerFailureKind, String)> {
-    let host = zij_engine::LinuxWorkerRuntimeHost;
-    zij_tools::worker_runtime::WorkerRuntimeHost::prepare_broker_network(&host)
-        .map_err(|error| (WorkerFailureKind::Setup, error))?;
-    let connector: Arc<dyn WorkerBrokerConnector> =
-        Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
-    let connector_for_proxy = Arc::clone(&connector);
-    let proxy =
-        neurust_worker::start_socks5_proxy(execution_id.to_owned(), fence_generation, move || {
-            let connector = Arc::clone(&connector_for_proxy);
-            async move { connector.connect().await }
-        })
-        .await
-        .map_err(|error| (WorkerFailureKind::Setup, error))?;
-    let address = proxy.address();
-    let timeout = Duration::from_millis(timeout_ms);
-    let retrieved = tokio::task::spawn_blocking(move || {
-        let broker = zij_browser::ProxyResourceBroker::new(address, timeout)?;
-        zij_browser::retrieve_with_servo(request, broker)
-    })
-    .await
-    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?;
-    proxy.shutdown().await;
-    retrieved.map_err(|error| (WorkerFailureKind::Tool, error))
-}
-
-#[cfg(target_os = "linux")]
-async fn retrieve_with_linux_direct(
-    request: zij_browser::BrowserRequest,
-    scope: neurust_core::permission::NetworkScope,
-    timeout_ms: u64,
-) -> Result<zij_browser::PageSnapshot, (WorkerFailureKind, String)> {
-    let scope = match scope {
-        neurust_core::permission::NetworkScope::DirectPublic => {
-            zij_browser::NetworkScope::DirectPublic
-        }
-        neurust_core::permission::NetworkScope::PrivateOnly => {
-            zij_browser::NetworkScope::PrivateOnly
-        }
-        neurust_core::permission::NetworkScope::Unrestricted => {
-            zij_browser::NetworkScope::Unrestricted
-        }
-        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
-    };
-    tokio::task::spawn_blocking(move || {
-        let broker =
-            zij_browser::DirectResourceBroker::new(scope, Duration::from_millis(timeout_ms))?;
-        zij_browser::retrieve_with_servo(request, broker)
-    })
-    .await
-    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
-    .map_err(|error| (WorkerFailureKind::Tool, error))
-}
-
-#[cfg(windows)]
-async fn retrieve_with_inherited_broker(
-    request: zij_browser::BrowserRequest,
-    execution_id: &str,
-    fence_generation: u64,
-    timeout_ms: u64,
-) -> Result<zij_browser::PageSnapshot, (WorkerFailureKind, String)> {
-    let connector: Arc<dyn WorkerBrokerConnector> =
-        Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
-    let egress = zij_tools::worker_http::WorkerHttpEgress::new(
-        connector,
-        execution_id.to_owned(),
-        fence_generation,
-    );
-    tokio::task::spawn_blocking(move || {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .map_err(|error| format!("cannot start inherited egress runtime: {error}"))?;
-        let broker =
-            InheritedPipeResourceBroker { egress, runtime: runtime.handle().clone(), timeout_ms };
-        zij_browser::retrieve_with_servo(request, broker)
-    })
-    .await
-    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
-    .map_err(|error| (WorkerFailureKind::Tool, error))
-}
-
-#[cfg(target_os = "linux")]
-async fn raw_request_linux(
-    request: ResourceRequest,
-    scope: neurust_core::permission::NetworkScope,
-    execution_id: &str,
-    fence_generation: u64,
-    timeout_ms: u64,
-) -> Result<ResourceResponse, (WorkerFailureKind, String)> {
-    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
-        let host = zij_engine::LinuxWorkerRuntimeHost;
-        zij_tools::worker_runtime::WorkerRuntimeHost::prepare_broker_network(&host)
-            .map_err(|error| (WorkerFailureKind::Setup, error))?;
-        let connector: Arc<dyn WorkerBrokerConnector> =
-            Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
-        let connector_for_proxy = Arc::clone(&connector);
-        let proxy = neurust_worker::start_socks5_proxy(
-            execution_id.to_owned(),
-            fence_generation,
-            move || {
-                let connector = Arc::clone(&connector_for_proxy);
-                async move { connector.connect().await }
-            },
-        )
-        .await
-        .map_err(|error| (WorkerFailureKind::Setup, error))?;
-        let address = proxy.address();
-        let result = tokio::task::spawn_blocking(move || {
-            let mut broker =
-                zij_browser::ProxyResourceBroker::new(address, Duration::from_millis(timeout_ms))?;
-            zij_browser::request_raw(request, &mut broker)
-        })
-        .await
-        .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?;
-        proxy.shutdown().await;
-        return result.map_err(|error| (WorkerFailureKind::Tool, error));
-    }
-    let scope = match scope {
-        neurust_core::permission::NetworkScope::DirectPublic => {
-            zij_browser::NetworkScope::DirectPublic
-        }
-        neurust_core::permission::NetworkScope::PrivateOnly => {
-            zij_browser::NetworkScope::PrivateOnly
-        }
-        neurust_core::permission::NetworkScope::Unrestricted => {
-            zij_browser::NetworkScope::Unrestricted
-        }
-        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
-    };
-    tokio::task::spawn_blocking(move || {
-        let mut broker =
-            zij_browser::DirectResourceBroker::new(scope, Duration::from_millis(timeout_ms))?;
-        zij_browser::request_raw(request, &mut broker)
-    })
-    .await
-    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
-    .map_err(|error| (WorkerFailureKind::Tool, error))
-}
-
-#[cfg(windows)]
-async fn retrieve_with_windows_scope(
-    request: zij_browser::BrowserRequest,
-    scope: neurust_core::permission::NetworkScope,
-    execution_id: &str,
-    fence_generation: u64,
-    timeout_ms: u64,
-) -> Result<zij_browser::PageSnapshot, (WorkerFailureKind, String)> {
-    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
-        return retrieve_with_inherited_broker(request, execution_id, fence_generation, timeout_ms)
-            .await;
-    }
-    let scope = match scope {
-        neurust_core::permission::NetworkScope::DirectPublic => {
-            zij_browser::NetworkScope::DirectPublic
-        }
-        neurust_core::permission::NetworkScope::PrivateOnly => {
-            zij_browser::NetworkScope::PrivateOnly
-        }
-        neurust_core::permission::NetworkScope::Unrestricted => {
-            zij_browser::NetworkScope::Unrestricted
-        }
-        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
-    };
-    tokio::task::spawn_blocking(move || {
-        let broker =
-            zij_browser::DirectResourceBroker::new(scope, Duration::from_millis(timeout_ms))?;
-        zij_browser::retrieve_with_servo(request, broker)
-    })
-    .await
-    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
-    .map_err(|error| (WorkerFailureKind::Tool, error))
-}
-
-#[cfg(windows)]
-async fn raw_request_windows(
-    request: ResourceRequest,
-    scope: neurust_core::permission::NetworkScope,
-    execution_id: &str,
-    fence_generation: u64,
-    timeout_ms: u64,
-) -> Result<ResourceResponse, (WorkerFailureKind, String)> {
-    if scope == neurust_core::permission::NetworkScope::BrokeredDestinations {
-        let connector: Arc<dyn WorkerBrokerConnector> =
-            Arc::new(zij_engine::ZijAgentWorkerBrokerConnector);
-        let egress = zij_tools::worker_http::WorkerHttpEgress::new(
-            connector,
-            execution_id.to_owned(),
-            fence_generation,
-        );
-        return tokio::task::spawn_blocking(move || {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .map_err(|error| format!("cannot start inherited egress runtime: {error}"))?;
-            let mut broker = InheritedPipeResourceBroker {
-                egress,
-                runtime: runtime.handle().clone(),
-                timeout_ms,
-            };
-            zij_browser::request_raw(request, &mut broker)
-        })
-        .await
-        .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
-        .map_err(|error| (WorkerFailureKind::Tool, error));
-    }
-    let scope = match scope {
-        neurust_core::permission::NetworkScope::DirectPublic => {
-            zij_browser::NetworkScope::DirectPublic
-        }
-        neurust_core::permission::NetworkScope::PrivateOnly => {
-            zij_browser::NetworkScope::PrivateOnly
-        }
-        neurust_core::permission::NetworkScope::Unrestricted => {
-            zij_browser::NetworkScope::Unrestricted
-        }
-        neurust_core::permission::NetworkScope::BrokeredDestinations => unreachable!(),
-    };
-    tokio::task::spawn_blocking(move || {
-        let mut broker =
-            zij_browser::DirectResourceBroker::new(scope, Duration::from_millis(timeout_ms))?;
-        zij_browser::request_raw(request, &mut broker)
-    })
-    .await
-    .map_err(|error| (WorkerFailureKind::Tool, error.to_string()))?
-    .map_err(|error| (WorkerFailureKind::Tool, error))
-}
-
-#[cfg(windows)]
-struct InheritedPipeResourceBroker {
-    egress: zij_tools::worker_http::WorkerHttpEgress,
-    runtime: Handle,
-    timeout_ms: u64,
-}
-
-#[cfg(windows)]
-impl ResourceBroker for InheritedPipeResourceBroker {
-    fn fetch(&mut self, request: ResourceRequest) -> Result<ResourceResponse, String> {
-        request.validate()?;
-        let response = self.runtime.block_on(zij_tools::worker_http::worker_http_resource(
-            &self.egress,
-            &request.url,
-            &request.method,
-            &request.headers,
-            &request.body,
-            self.timeout_ms,
-            zij_browser::MAX_RESPONSE_BYTES,
-        ))?;
-        let response = ResourceResponse {
-            status: response.status,
-            headers: response.headers,
-            body: response.body,
-        };
-        response.validate(&request.method)?;
-        Ok(response)
-    }
 }
 
 fn strip_controls(value: &str) -> String {
@@ -504,7 +166,6 @@ fn strip_controls(value: &str) -> String {
         .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
         .collect()
 }
-
 fn truncate_utf8(value: &mut String, max_bytes: usize) {
     if value.len() <= max_bytes {
         return;

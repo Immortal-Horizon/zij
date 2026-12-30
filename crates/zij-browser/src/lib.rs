@@ -1,9 +1,7 @@
 //! Bounded request and response contracts for Zij Agent's one-shot browser.
 //!
-//! The Servo adapter routes every HTTP resource through a [`ResourceBroker`]
-//! and intercepts it before Servo's built-in network path can run. The selected
-//! broker may be the daemon-fenced broker or a direct broker constrained to the
-//! browser's selected network scope.
+//! The browser performs direct HTTP(S) requests. Filesystem isolation belongs
+//! to the selected sandbox backend; network policy belongs to the host OS.
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -13,7 +11,7 @@ use url::Url;
 mod servo_engine;
 
 #[cfg(feature = "servo-engine")]
-pub use servo_engine::{DirectResourceBroker, ProxyResourceBroker, retrieve_with_servo};
+pub use servo_engine::{DirectResourceBroker, retrieve_with_servo};
 
 pub const MAX_URL_BYTES: usize = 8 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -23,20 +21,6 @@ pub const MAX_RESOURCE_COUNT: u16 = 256;
 pub const MAX_REDIRECTS: u8 = 12;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Network boundary requested for one browser retrieval.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NetworkScope {
-    /// Use the daemon's execution-fenced destination broker.
-    #[default]
-    BrokeredDestinations,
-    /// Connect directly to globally routable destinations only.
-    DirectPublic,
-    /// Connect directly to loopback, private, and link-local destinations only.
-    PrivateOnly,
-    /// Connect directly to any destination available to the sandbox.
-    Unrestricted,
-}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
