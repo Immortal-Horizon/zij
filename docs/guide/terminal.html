@@ -67,7 +67,7 @@
 <tr><td><code>/shell-egress [host:port, ...|clear]</code></td><td>View or replace the session's interactive shell destination list.</td></tr>
 <tr><td><code>/sandbox-mode [capability mode [acknowledge]]</code></td><td>View or set per-capability isolation mode.</td></tr>
 <tr><td><code>/policy</code></td><td>Show session capability, network, and daemon policy.</td></tr>
-<tr><td><code>/browser-network-mode SCOPE [acknowledge]</code></td><td>Set session browser network scope. Browser execution remains unavailable while the browser tool is a stub.</td></tr>
+<tr><td><code>/browser-network-mode SCOPE [acknowledge]</code></td><td>Set the network scope used by the one-shot Servo browser worker. Direct scopes display their weaker platform guarantee and require the policy acknowledgement defined by the security guide.</td></tr>
 <tr><td><code>/rename TITLE</code>, <code>/pin</code></td><td>Rename or pin the current session.</td></tr>
 <tr><td><code>/fork</code></td><td>Copy the current session and switch to the copy.</td></tr>
 <tr><td><code>/checkpoint [label]</code>, <code>/checkpoints</code></td><td>Save, browse, or apply workspace snapshots.</td></tr>

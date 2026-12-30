@@ -77,3 +77,62 @@ impl ZijToolDefinition for BrowserTool {
         Box::pin(async { Err(Error::tool("browser", "requires the verified Servo worker route")) })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neurust_core::tool::ToolContext;
+    use std::sync::Arc;
+
+    fn context() -> ToolContext {
+        let cwd = std::env::temp_dir();
+        ToolContext {
+            workspace_fs: None,
+            output_store: None,
+            identity: Arc::new(neurust_core::identity::Identity::anonymous()),
+            subagent: None,
+            interaction: None,
+            interrupt: None,
+            session_id: "ses_browser_test".into(),
+            message_id: "msg_browser_test".into(),
+            call_id: "call_browser_test".into(),
+            agent: neurust_core::agent::Agent::fallback(),
+            cwd: cwd.clone(),
+            workspace_root: cwd,
+            bus: neurust_core::bus::Bus::new(8),
+            permissions: None,
+        }
+    }
+
+    #[test]
+    fn browser_advertises_the_worker_contract_and_no_workspace_access() {
+        let tool = BrowserTool;
+        let worker = tool.worker_spec().expect("browser has a worker route");
+        assert_eq!(worker.id, WORKER_ID);
+        assert_eq!(worker.workspace, WorkspaceAccess::None);
+        assert_eq!(
+            tool.permission_resources(&context(), &json!({"url": "https://example.test"})),
+            vec!["https://example.test"]
+        );
+    }
+
+    #[test]
+    fn browser_schema_requires_only_url_and_accepts_raw_request_fields() {
+        let schema = BrowserTool.schema();
+        assert_eq!(schema["required"], json!(["url"]));
+        let properties = schema["properties"].as_object().expect("browser schema properties");
+        for field in ["method", "body", "headers", "timeout", "max_text_bytes"] {
+            assert!(properties.contains_key(field), "missing browser field {field}");
+        }
+    }
+
+    #[test]
+    fn browser_uses_unrestricted_tool_network_access_and_brokered_policy_scope() {
+        let tool = BrowserTool;
+        assert_eq!(
+            tool.network_access(&context(), &json!({"url": "https://example.test"})),
+            NetworkAccess::Unrestricted
+        );
+        assert_eq!(tool.egress_policy_scope(), EgressPolicyScope::BrokerAllowlist);
+    }
+}
