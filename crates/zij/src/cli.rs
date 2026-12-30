@@ -375,6 +375,8 @@ pub enum AuthoringCommands {
         #[arg(long, default_value = "")]
         description: String,
     },
+    /// Validate an existing scaffold.
+    Check { name: String },
 }
 
 #[derive(Subcommand, Debug, Clone)]

@@ -120,20 +120,34 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
             let policy = tokio.block_on(daemon_control::ensure_running_endpoint_policy())?;
             return run_context_command(&args, &tokio, policy, command);
         }
-        Some(cli::Commands::Skills {
-            command: cli::AuthoringCommands::Create { name, description },
-        }) => {
-            let path = zij_config::authoring::create_skill(&args.cwd()?, name, description)
-                .map_err(|error| format!("could not create skill: {error}"))?;
-            println!("created skill scaffold {}", path.display());
+        Some(cli::Commands::Skills { command }) => {
+            let workspace = args.cwd()?;
+            let (message, result) = match command {
+                cli::AuthoringCommands::Create { name, description } => (
+                    "created skill scaffold",
+                    zij_config::authoring::create_skill(&workspace, name, description),
+                ),
+                cli::AuthoringCommands::Check { name } => {
+                    ("skill is valid", zij_config::authoring::check_skill(&workspace, name))
+                }
+            };
+            let path = result.map_err(|error| format!("skill operation failed: {error}"))?;
+            println!("{message} {}", path.display());
             return Ok(());
         }
-        Some(cli::Commands::Commands {
-            command: cli::AuthoringCommands::Create { name, description },
-        }) => {
-            let path = zij_config::authoring::create_command(&args.cwd()?, name, description)
-                .map_err(|error| format!("could not create command: {error}"))?;
-            println!("created command scaffold {}", path.display());
+        Some(cli::Commands::Commands { command }) => {
+            let workspace = args.cwd()?;
+            let (message, result) = match command {
+                cli::AuthoringCommands::Create { name, description } => (
+                    "created command scaffold",
+                    zij_config::authoring::create_command(&workspace, name, description),
+                ),
+                cli::AuthoringCommands::Check { name } => {
+                    ("command is valid", zij_config::authoring::check_command(&workspace, name))
+                }
+            };
+            let path = result.map_err(|error| format!("command operation failed: {error}"))?;
+            println!("{message} {}", path.display());
             return Ok(());
         }
         Some(cli::Commands::Worktree { reference, path, detach }) => {

@@ -4,6 +4,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(serde::Deserialize)]
+#[serde(default)]
+struct SkillFrontmatter {
+    description: String,
+}
+
+impl Default for SkillFrontmatter {
+    fn default() -> Self {
+        Self { description: String::new() }
+    }
+}
+
 const MAX_NAME_LEN: usize = 80;
 
 fn validate_component(value: &str, kind: &str) -> io::Result<()> {
@@ -81,6 +93,42 @@ pub fn create_command(workspace: &Path, name: &str, description: &str) -> io::Re
     write_new(&file, &body)
 }
 
+/// Validate a skill scaffold and return its path.
+pub fn check_skill(workspace: &Path, name: &str) -> io::Result<PathBuf> {
+    let parts = validate_relative_name(name, "skill")?;
+    let path = parts.iter().fold(workspace.join("skills"), |root, part| root.join(part));
+    let file = path.join("SKILL.md");
+    let text = fs::read_to_string(&file)?;
+    let parsed = neurust_core::config::markdown::parse_toml(&text);
+    if parsed.body.trim().is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "skill body is empty"));
+    }
+    let metadata: SkillFrontmatter = parsed
+        .data
+        .deserialize()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if metadata.description.trim().is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "skill description is missing"));
+    }
+    Ok(file)
+}
+
+/// Validate a slash command scaffold and return its path.
+pub fn check_command(workspace: &Path, name: &str) -> io::Result<PathBuf> {
+    let parts = validate_relative_name(name, "command")?;
+    let relative = parts.iter().fold(PathBuf::new(), |mut path, part| {
+        path.push(part);
+        path
+    });
+    let file = workspace.join("commands").join(relative).with_extension("md");
+    let text = fs::read_to_string(&file)?;
+    let parsed = neurust_core::config::markdown::parse_toml(&text);
+    if parsed.body.trim().is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "command body is empty"));
+    }
+    Ok(file)
+}
+
 fn escape_toml(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
 }
@@ -112,5 +160,14 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert!(path.exists());
+    }
+
+    #[test]
+    fn checks_created_assets() {
+        let root = tempfile::tempdir().unwrap();
+        create_skill(root.path(), "review", "Review changes").unwrap();
+        create_command(root.path(), "review", "Review changes").unwrap();
+        assert!(check_skill(root.path(), "review").unwrap().is_file());
+        assert!(check_command(root.path(), "review").unwrap().is_file());
     }
 }
