@@ -37,6 +37,7 @@ pub enum ExtensionResourceKind {
     Skills,
     Commands,
     CommandTools,
+    SandboxLayers,
     Hooks,
 }
 
@@ -48,6 +49,7 @@ impl ExtensionResourceKind {
             Self::Skills => "skills",
             Self::Commands => "commands",
             Self::CommandTools => "command_tools",
+            Self::SandboxLayers => "sandbox_layers",
             Self::Hooks => "hooks",
         }
     }
@@ -99,9 +101,75 @@ pub struct ExtensionManifest {
     pub commands: Vec<PathBuf>,
     #[serde(default)]
     pub command_tools: Vec<PathBuf>,
+    /// Declarative sandbox layers. These are policy requests; they never
+    /// contain an arbitrary host bind that an extension can self-approve.
+    #[serde(default)]
+    pub sandbox_layers: Vec<ExtensionSandboxLayer>,
     /// Event bindings that invoke one of this bundle's command tools.
     #[serde(default)]
     pub hooks: Vec<ExtensionHook>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionSandboxLayer {
+    pub name: String,
+    #[serde(default)]
+    pub applies_to: Vec<String>,
+    #[serde(default)]
+    pub extends: Vec<String>,
+    #[serde(default)]
+    pub mounts: Vec<ExtensionSandboxMount>,
+    #[serde(default)]
+    pub grant_requests: Vec<ExtensionGrantRequest>,
+    #[serde(default)]
+    pub scratch_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub env: BTreeMap<String, ExtensionEnvValue>,
+    #[serde(default)]
+    pub devices: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionSandboxMount {
+    /// Relative to the bundle root. Host paths are deliberately not accepted.
+    pub bundle_path: PathBuf,
+    pub guest_path: PathBuf,
+    #[serde(default = "default_extension_mount_access")]
+    pub access: ExtensionMountAccess,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionMountAccess {
+    ReadOnly,
+}
+
+fn default_extension_mount_access() -> ExtensionMountAccess {
+    ExtensionMountAccess::ReadOnly
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionGrantRequest {
+    pub name: String,
+    #[serde(default)]
+    pub suggested_host_path: Option<PathBuf>,
+    pub guest_path: PathBuf,
+    #[serde(default = "default_extension_mount_access")]
+    pub access: ExtensionMountAccess,
+    #[serde(default)]
+    pub required: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtensionEnvValue {
+    pub value: String,
+    #[serde(default)]
+    pub sandbox_only: bool,
 }
 
 /// Create an empty local extension bundle scaffold.
@@ -1412,6 +1480,9 @@ fn available_resource_kinds(manifest: &ExtensionManifest) -> Vec<ExtensionResour
     if !manifest.command_tools.is_empty() {
         available.push(ExtensionResourceKind::CommandTools);
     }
+    if !manifest.sandbox_layers.is_empty() {
+        available.push(ExtensionResourceKind::SandboxLayers);
+    }
     if !manifest.hooks.is_empty() {
         available.push(ExtensionResourceKind::Hooks);
     }
@@ -1739,12 +1810,15 @@ pub fn validate_directory(path: &Path) -> Result<ValidatedBundle, String> {
     for hook in &manifest.hooks {
         validate_id(&hook.tool)?;
     }
+    let mut issues = Vec::new();
+    if let Err(error) = validate_sandbox_layers(&root, &manifest) {
+        issues.push(format!("[sandbox_layers]: {error}"));
+    }
 
     let mut members = HashSet::new();
     let mut resolved_members = HashSet::new();
     let mut total_bytes = manifest_metadata.len();
     let mut member_count = 0;
-    let mut issues = Vec::new();
     for (kind, paths) in [
         (RESOURCE_KINDS[0], &manifest.agents),
         (RESOURCE_KINDS[1], &manifest.skills),
@@ -1846,7 +1920,7 @@ pub fn validate_directory(path: &Path) -> Result<ValidatedBundle, String> {
             }
         }
     }
-    if member_count == 0 {
+    if member_count == 0 && manifest.sandbox_layers.is_empty() {
         issues.push("extension manifest must declare at least one member".to_owned());
     }
     if let Err(error) = validate_hook_tools(&root, &manifest) {
@@ -2138,6 +2212,127 @@ fn validate_publisher_signature(manifest: &ExtensionManifest) -> Result<(), Stri
     Ok(())
 }
 
+fn validate_sandbox_layers(root: &Path, manifest: &ExtensionManifest) -> Result<(), String> {
+    let mut names = HashSet::new();
+    for layer in &manifest.sandbox_layers {
+        validate_id(&layer.name)?;
+        if !names.insert(&layer.name) {
+            return Err(format!("sandbox layer `{}` is declared more than once", layer.name));
+        }
+        for tool in &layer.applies_to {
+            if tool.is_empty()
+                || tool.len() > 64
+                || !tool
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            {
+                return Err(format!(
+                    "sandbox layer `{}` has invalid applies_to value `{tool}`",
+                    layer.name
+                ));
+            }
+        }
+        for extension in &layer.extends {
+            if extension.is_empty() || extension.len() > 128 || extension.contains("..") {
+                return Err(format!(
+                    "sandbox layer `{}` has invalid extends reference `{extension}`",
+                    layer.name
+                ));
+            }
+        }
+        for mount in &layer.mounts {
+            if mount.bundle_path.is_absolute()
+                || mount.bundle_path.components().any(|component| {
+                    matches!(component, Component::ParentDir | Component::Prefix(_))
+                })
+            {
+                return Err(format!(
+                    "sandbox layer `{}` mount path must stay inside the bundle",
+                    layer.name
+                ));
+            }
+            let resolved = resolve_member(root, &mount.bundle_path).map_err(|error| {
+                format!(
+                    "sandbox layer `{}` mount {}: {error}",
+                    layer.name,
+                    mount.bundle_path.display()
+                )
+            })?;
+            let metadata = fs::symlink_metadata(&resolved).map_err(|error| {
+                format!(
+                    "sandbox layer `{}` mount {}: {error}",
+                    layer.name,
+                    mount.bundle_path.display()
+                )
+            })?;
+            if !metadata.file_type().is_file() && !metadata.file_type().is_dir() {
+                return Err(format!(
+                    "sandbox layer `{}` mount is not a regular file or directory",
+                    layer.name
+                ));
+            }
+            if !mount.guest_path.to_string_lossy().starts_with('/')
+                || mount
+                    .guest_path
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir))
+            {
+                return Err(format!(
+                    "sandbox layer `{}` mount guest_path must be absolute without `..`",
+                    layer.name
+                ));
+            }
+        }
+        for grant in &layer.grant_requests {
+            validate_id(&grant.name)?;
+            if grant.reason.trim().is_empty() || grant.reason.len() > 512 {
+                return Err(format!(
+                    "sandbox layer `{}` grant `{}` needs a reason",
+                    layer.name, grant.name
+                ));
+            }
+            if !grant.guest_path.to_string_lossy().starts_with('/')
+                || grant
+                    .guest_path
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir))
+            {
+                return Err(format!(
+                    "sandbox layer `{}` grant `{}` guest_path must be absolute without `..`",
+                    layer.name, grant.name
+                ));
+            }
+            if let Some(path) = &grant.suggested_host_path
+                && (path.is_absolute() && path.starts_with(root))
+            {
+                return Err(format!(
+                    "sandbox layer `{}` grant `{}` must not self-approve a bundle path",
+                    layer.name, grant.name
+                ));
+            }
+        }
+        for path in &layer.scratch_dirs {
+            if !path.to_string_lossy().starts_with('/')
+                || path.components().any(|component| matches!(component, Component::ParentDir))
+            {
+                return Err(format!(
+                    "sandbox layer `{}` scratch directory must be absolute without `..`",
+                    layer.name
+                ));
+            }
+        }
+        for device in &layer.devices {
+            if !matches!(device.as_str(), "shm" | "tty" | "random") {
+                return Err(format!(
+                    "sandbox layer `{}` requests unsupported device `{device}`",
+                    layer.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_text_field(field: &str, value: &str, max_bytes: usize) -> Result<(), String> {
     if value.is_empty() || value.len() > max_bytes || value.chars().any(char::is_control) {
         return Err(format!("{field} must contain 1–{max_bytes} non-control bytes"));
@@ -2277,6 +2472,24 @@ mod tests {
         assert_eq!(result.manifest.schema_version, CURRENT_MANIFEST_SCHEMA_VERSION);
         assert_eq!(result.member_count, 1);
         assert!(result.total_bytes > 0);
+    }
+
+    #[test]
+    fn validates_extension_sandbox_layers_without_allowing_host_mounts() {
+        let root = tempfile::tempdir().unwrap();
+        bundle(
+            root.path(),
+            "id = 'review-kit'\nversion = '1.0.0'\ndescription = 'Review helpers'\nagents = ['agents/reviewer.md']\n\n[[sandbox_layers]]\nname = 'review-tools'\napplies_to = ['command_tools']\n\n[[sandbox_layers.mounts]]\nbundle_path = 'agents'\nguest_path = '/opt/review'\n\n[[sandbox_layers.grant_requests]]\nname = 'gitconfig'\nguest_path = '/grants/gitconfig'\nrequired = false\nreason = 'Read the user Git identity'\n",
+        );
+        let result = validate_directory(root.path()).unwrap();
+        assert_eq!(result.manifest.sandbox_layers.len(), 1);
+
+        let unsafe_root = tempfile::tempdir().unwrap();
+        bundle(
+            unsafe_root.path(),
+            "id = 'review-kit'\nversion = '1.0.0'\ndescription = 'Review helpers'\nagents = ['agents/reviewer.md']\n\n[[sandbox_layers]]\nname = 'unsafe'\n\n[[sandbox_layers.mounts]]\nhost_path = '/etc'\nguest_path = '/etc'\n",
+        );
+        assert!(validate_directory(unsafe_root.path()).is_err());
     }
 
     #[test]

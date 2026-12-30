@@ -110,6 +110,31 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["enforce", "off"]
+        },
+        "backend": {
+          "type": "string",
+          "enum": ["auto", "linux_ns", "noop"]
+        },
+        "toolchains": {
+          "$ref": "#/$defs/string_array"
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "host_path"],
+            "properties": {
+              "name": { "type": "string" },
+              "host_path": { "type": "string" },
+              "guest_path": { "type": "string" },
+              "access": { "type": "string", "enum": ["read_only", "read_write"] }
+            }
+          }
+        },
         "network": {
           "type": "boolean"
         },

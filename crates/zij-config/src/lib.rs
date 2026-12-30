@@ -15,4 +15,5 @@ pub mod network;
 pub mod paths;
 pub mod prompt_layers;
 pub mod prompt_policy;
+pub mod sandbox_config;
 pub mod security_policy;
