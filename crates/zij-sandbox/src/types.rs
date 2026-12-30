@@ -231,7 +231,7 @@ pub struct SandboxedChild {
     child: Child,
 }
 impl SandboxedChild {
-    pub(crate) fn new(child: Child) -> Self {
+    pub fn new(child: Child) -> Self {
         Self { child }
     }
     pub fn id(&self) -> u32 {

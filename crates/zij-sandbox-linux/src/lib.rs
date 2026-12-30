@@ -9,6 +9,11 @@ pub mod backend;
 #[cfg(target_os = "linux")]
 pub use backend::*;
 
+#[cfg(target_os = "linux")]
+mod synthetic_root;
+#[cfg(target_os = "linux")]
+pub use synthetic_root::{LinuxNsBackend, default_registry};
+
 #[allow(unsafe_code)]
 #[cfg(target_os = "linux")]
 mod runtime;
