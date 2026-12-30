@@ -1311,6 +1311,10 @@ fn run_model_discovery(
                         "reasoning": model.reasoning,
                         "images": model.attachment,
                         "context": model.limit.and_then(|limit| limit.ctx),
+                        "output_limit": model.limit.and_then(|limit| limit.out),
+                        "cost_input": model.cost.and_then(|cost| cost.input),
+                        "cost_output": model.cost.and_then(|cost| cost.output),
+                        "cost_cache_read": model.cost.and_then(|cost| cost.cache_read),
                     }))
                 })
                 .collect::<Vec<_>>();
@@ -1385,15 +1389,15 @@ fn run_model_discovery(
             println!("{id}: {error}");
             continue;
         }
-        let mut details = Vec::new();
+        let mut details: Vec<String> = Vec::new();
         if record.get("tools").and_then(serde_json::Value::as_bool) == Some(true) {
-            details.push("tools");
+            details.push("tools".into());
         }
         if record.get("reasoning").and_then(serde_json::Value::as_bool) == Some(true) {
-            details.push("reasoning");
+            details.push("reasoning".into());
         }
         if record.get("images").and_then(serde_json::Value::as_bool) == Some(true) {
-            details.push("images");
+            details.push("images".into());
         }
         let name = record.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
         let context = record
@@ -1401,10 +1405,19 @@ fn run_model_discovery(
             .and_then(serde_json::Value::as_u64)
             .map(|value| format!("{}K context", value / 1024));
         if !name.is_empty() && name != id.rsplit('/').next().unwrap_or(id) {
-            details.push(name);
+            details.push(name.to_owned());
         }
         if let Some(context) = context.as_deref() {
-            details.push(context);
+            details.push(context.to_owned());
+        }
+        if let Some(output_limit) = record.get("output_limit").and_then(serde_json::Value::as_u64) {
+            details.push(format!("{}K output", output_limit / 1024));
+        }
+        if let (Some(input), Some(output)) = (
+            record.get("cost_input").and_then(serde_json::Value::as_f64),
+            record.get("cost_output").and_then(serde_json::Value::as_f64),
+        ) {
+            details.push(format!("${input:.2}/${output:.2} per M tokens"));
         }
         if details.is_empty() {
             println!("{id}");
