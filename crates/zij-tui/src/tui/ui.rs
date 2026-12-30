@@ -1994,10 +1994,15 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         .enumerate()
         .map(|(index, path)| {
             let selected = index == app.file_index;
+            let checked = app.file_selected.contains(path);
             ListItem::new(Line::from(vec![
                 Span::styled(
                     if selected { "› " } else { "  " },
                     Style::default().fg(palette.accent),
+                ),
+                Span::styled(
+                    if checked { "[x] " } else { "[ ] " },
+                    Style::default().fg(if checked { palette.aqua } else { palette.muted }),
                 ),
                 Span::styled(
                     path.clone(),
@@ -2028,7 +2033,10 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(palette.border))
                     .title_style(Style::default().fg(palette.muted))
-                    .title(format!(" @ files · {} · Enter attach · type filter ", app.file_filter)),
+                    .title(format!(
+                        " @ files · {} selected · Enter attach · Space mark · type filter ",
+                        app.file_selected.len()
+                    )),
             )
             .highlight_style(Style::default().bg(palette.picked).add_modifier(Modifier::BOLD)),
         columns[0],

@@ -1295,6 +1295,20 @@ mod redesign_state_tests {
     }
 
     #[test]
+    fn file_picker_supports_multi_selection_and_composer_references() {
+        let mut app = app();
+        app.file_candidates = vec!["src/lib.rs".into(), "src/main.rs".into()];
+        app.file_index = 0;
+        app.toggle_file();
+        app.move_file(1);
+        app.toggle_file();
+        app.use_file();
+        assert!(app.composer.contains("@{src/lib.rs}"));
+        assert!(app.composer.contains("@{src/main.rs}"));
+        assert!(app.file_selected.is_empty());
+    }
+
+    #[test]
     fn live_tool_duration_is_measured_and_cleared_with_its_projection() {
         let mut app = app();
         app.tool_started_at.insert(
@@ -1833,6 +1847,7 @@ pub struct App {
     pub file_candidates: Vec<String>,
     pub file_filter: String,
     pub file_index: usize,
+    pub file_selected: std::collections::HashSet<String>,
     pub plan_steps: Vec<PlanStep>,
     pub plan_index: usize,
     plan_task: String,
@@ -3488,6 +3503,7 @@ impl App {
             file_candidates: Vec::new(),
             file_filter: String::new(),
             file_index: 0,
+            file_selected: std::collections::HashSet::new(),
             plan_steps: Vec::new(),
             plan_index: 0,
             plan_task: String::new(),
@@ -7830,6 +7846,7 @@ impl App {
         self.file_candidates = crate::tui::context::workspace_files(&runtime.cwd);
         self.file_filter.clear();
         self.file_index = 0;
+        self.file_selected.clear();
         if self.file_candidates.is_empty() {
             self.push_row(Row::Notice { text: "no workspace files found".into() });
             return;
@@ -7859,17 +7876,41 @@ impl App {
     /// Inserts an explicit file reference into the composer.
     pub fn use_file(&mut self) {
         let matches = self.matching_files();
-        let Some(path) = matches
+        let mut paths = self.file_selected.iter().cloned().collect::<Vec<_>>();
+        if paths.is_empty()
+            && let Some(path) = matches
+                .get(self.file_index)
+                .and_then(|index| self.file_candidates.get(*index))
+                .cloned()
+        {
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            self.close_mode();
+            return;
+        }
+        paths.sort();
+        for path in paths {
+            self.insert_composer(&crate::tui::context::file_reference(&path));
+            self.insert_composer(" ");
+        }
+        self.file_selected.clear();
+        self.close_mode();
+    }
+
+    /// Toggle the current file for a multi-file attachment selection.
+    pub fn toggle_file(&mut self) {
+        let Some(path) = self
+            .matching_files()
             .get(self.file_index)
             .and_then(|index| self.file_candidates.get(*index))
             .cloned()
         else {
-            self.close_mode();
             return;
         };
-        self.insert_composer(&crate::tui::context::file_reference(&path));
-        self.insert_composer(" ");
-        self.close_mode();
+        if !self.file_selected.insert(path.clone()) {
+            self.file_selected.remove(&path);
+        }
     }
 
     pub fn add_attachment(&mut self, runtime: &UiRuntime, attachment: Attachment) {

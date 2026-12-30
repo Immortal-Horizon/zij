@@ -894,6 +894,7 @@ fn handle_files_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Up => app.move_file(-1),
         KeyCode::Down => app.move_file(1),
+        KeyCode::Char(' ') => app.toggle_file(),
         KeyCode::Enter => app.use_file(),
         KeyCode::Backspace => {
             app.file_filter.pop();
