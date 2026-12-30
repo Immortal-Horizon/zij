@@ -346,6 +346,15 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
             }
             return Ok(());
         }
+        Some(cli::Commands::Extensions {
+            command: cli::ExtensionCommands::Init { path, id, description },
+        }) => {
+            let workspace = args.cwd()?;
+            let path = if path.is_absolute() { path.clone() } else { workspace.join(path) };
+            let manifest = extensions::init_local_bundle(&path, id, description)?;
+            println!("created extension scaffold {}", manifest.display());
+            return Ok(());
+        }
         Some(cli::Commands::Extensions { command: cli::ExtensionCommands::Validate { path } }) => {
             let workspace = args.cwd()?;
             let source = if path.is_absolute() { path.clone() } else { workspace.join(path) };

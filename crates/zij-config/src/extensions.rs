@@ -104,6 +104,52 @@ pub struct ExtensionManifest {
     pub hooks: Vec<ExtensionHook>,
 }
 
+/// Create an empty local extension bundle scaffold.
+pub fn init_local_bundle(path: &Path, id: &str, description: &str) -> Result<PathBuf, String> {
+    validate_id(id)?;
+    if description.trim().is_empty() || description.len() > 2048 {
+        return Err("extension description must be between 1 and 2048 bytes".to_owned());
+    }
+    let root = match path.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(|error| {
+                format!("cannot create extension directory {}: {error}", path.display())
+            })?;
+            path.canonicalize().map_err(|error| {
+                format!("cannot resolve extension directory {}: {error}", path.display())
+            })?
+        }
+        Err(error) => {
+            return Err(format!("cannot resolve extension directory {}: {error}", path.display()));
+        }
+    };
+    let manifest = root.join(MANIFEST_FILE);
+    if manifest.exists() {
+        return Err(format!("{} already exists", manifest.display()));
+    }
+    let text = format!(
+        "schema_version = {}\nid = \"{}\"\nversion = \"0.1.0\"\ndescription = \"{}\"\nagents = []\nskills = [\"skills/scaffold/SKILL.md\"]\ncommands = []\ncommand_tools = []\nhooks = []\n",
+        CURRENT_MANIFEST_SCHEMA_VERSION,
+        id,
+        description.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " "),
+    );
+    fs::write(&manifest, text)
+        .map_err(|error| format!("cannot write {}: {error}", manifest.display()))?;
+    for directory in ["agents", "skills", "commands", "command_tools"] {
+        fs::create_dir_all(root.join(directory))
+            .map_err(|error| format!("cannot create extension directory {directory}: {error}"))?;
+    }
+    fs::create_dir_all(root.join("skills/scaffold"))
+        .map_err(|error| format!("cannot create extension skill directory: {error}"))?;
+    fs::write(
+        root.join("skills/scaffold/SKILL.md"),
+        "+++\nname = \"scaffold\"\ndescription = \"Extension scaffold\"\n+++\n\nDescribe this extension skill.\n",
+    )
+    .map_err(|error| format!("cannot write extension skill scaffold: {error}"))?;
+    Ok(manifest)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtensionPublisher {
@@ -2185,6 +2231,16 @@ fn resolve_member(root: &Path, member: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initializes_a_valid_empty_bundle() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest =
+            init_local_bundle(&root.path().join("bundle"), "review_kit", "Review helpers").unwrap();
+        let bundle = validate_local_source(manifest.parent().unwrap()).unwrap();
+        assert_eq!(bundle.manifest.id, "review_kit");
+        assert!(manifest.parent().unwrap().join("skills").is_dir());
+    }
     use ring::signature::KeyPair;
     use std::fs;
 

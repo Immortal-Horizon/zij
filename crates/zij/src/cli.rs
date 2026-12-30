@@ -566,6 +566,17 @@ pub enum AgentProfileMode {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum ExtensionCommands {
+    /// Create an empty local extension bundle scaffold.
+    Init {
+        /// Destination directory.
+        path: PathBuf,
+        /// Bundle identifier.
+        #[arg(long)]
+        id: String,
+        /// Human-readable description.
+        #[arg(long, default_value = "Zij Agent extension")]
+        description: String,
+    },
     /// Validate a local extension bundle without activating it
     Validate { path: PathBuf },
     /// Trust an Ed25519 publisher key for this extension store
