@@ -1465,6 +1465,27 @@ mod tests {
     }
 
     #[test]
+    fn extension_init_command_parses() {
+        let cli = Cli::try_parse_from([
+            "zij",
+            "extensions",
+            "init",
+            "bundle",
+            "--id",
+            "review-kit",
+            "--description",
+            "Review helpers",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Extensions {
+                command: ExtensionCommands::Init { id, .. }
+            }) if id == "review-kit"
+        ));
+    }
+
+    #[test]
     fn extension_trust_key_command_parses() {
         let cli = Cli::try_parse_from([
             "zij",
