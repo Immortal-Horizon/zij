@@ -6215,6 +6215,7 @@ impl App {
     }
 
     fn finish(&mut self, runtime: &UiRuntime, message: &str, ok: bool) {
+        Self::terminal_completion_notification(ok);
         let speak_reply = ok && self.voice.mode.speaks_replies() && !self.plan_active;
         let mut plan_ready = false;
         if ok && self.plan_active {
@@ -6260,6 +6261,15 @@ impl App {
             self.start_voice_synthesis(text, &tokio);
         }
         self.scroll_to_end();
+    }
+
+    fn terminal_completion_notification(ok: bool) {
+        if std::env::var("ZIJ_TERMINAL_NOTIFICATIONS").as_deref() != Ok("1") {
+            return;
+        }
+        let title = if ok { "Zij Agent turn complete" } else { "Zij Agent turn failed" };
+        let mut stdout = std::io::stdout().lock();
+        let _ = std::io::Write::write_all(&mut stdout, format!("\x1b]9;{title}\x07").as_bytes());
     }
 
     pub fn submit(&mut self, runtime: &UiRuntime, tokio: &tokio::runtime::Handle) {
