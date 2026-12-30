@@ -351,6 +351,18 @@ pub enum ContextCommands {
     Instructions,
     /// Print visible and ignored context paths with bounded reasons
     Ignores,
+    /// List visible workspace files, optionally with a bounded text preview
+    Files {
+        /// Case-insensitive path filter.
+        #[arg(long, default_value = "")]
+        query: String,
+        /// Maximum files to print.
+        #[arg(long, default_value = "100")]
+        limit: usize,
+        /// Include the first bounded text preview for each matching file.
+        #[arg(long)]
+        preview: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -1040,6 +1052,22 @@ mod tests {
             Some(Commands::Context { command: ContextCommands::Manifest { json: true } })
         ));
         assert_eq!(context.front_end(), FrontEnd::Terminal);
+
+        let files = Cli::try_parse_from([
+            "zij",
+            "context",
+            "files",
+            "--query",
+            "src",
+            "--limit",
+            "12",
+            "--preview",
+        ])
+        .unwrap();
+        assert!(matches!(
+            files.command,
+            Some(Commands::Context { command: ContextCommands::Files { query, limit: 12, preview: true } }) if query == "src"
+        ));
     }
 
     #[test]

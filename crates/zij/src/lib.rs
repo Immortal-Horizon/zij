@@ -2314,6 +2314,35 @@ fn run_context_command(
         cli::ContextCommands::Ignores => {
             println!("ignore diagnostics are available in the TUI with /context ignores");
         }
+        cli::ContextCommands::Files { query, limit, preview } => {
+            let query = query.to_ascii_lowercase();
+            let files = zij_tui::tui::context::workspace_files(&workspace)
+                .into_iter()
+                .filter(|path| path.to_ascii_lowercase().contains(&query))
+                .take((*limit).min(500))
+                .collect::<Vec<_>>();
+            if files.is_empty() {
+                println!("no visible workspace files match `{}`", query);
+            }
+            for relative in files {
+                let path = workspace.join(&relative);
+                let metadata = std::fs::metadata(&path).ok();
+                println!(
+                    "{}\t{} bytes",
+                    relative,
+                    metadata.as_ref().map_or(0, std::fs::Metadata::len)
+                );
+                if *preview {
+                    if let Ok(bytes) = std::fs::read(&path)
+                        && bytes.len() <= zij_tui::tui::context::MAX_TEXT_FILE_BYTES as usize
+                        && !bytes.iter().any(|byte| *byte == 0)
+                    {
+                        let text = String::from_utf8_lossy(&bytes);
+                        println!("{}", text.chars().take(2_000).collect::<String>());
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
