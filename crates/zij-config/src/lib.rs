@@ -5,6 +5,7 @@
 //! values shared by the daemon and client-side applications. It does not
 //! depend on daemon lifecycle, databases, or tool execution.
 
+pub mod authoring;
 #[allow(unsafe_code)]
 pub mod config_model;
 pub mod credential_store;

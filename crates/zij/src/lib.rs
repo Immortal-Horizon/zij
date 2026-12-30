@@ -120,6 +120,22 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
             let policy = tokio.block_on(daemon_control::ensure_running_endpoint_policy())?;
             return run_context_command(&args, &tokio, policy, command);
         }
+        Some(cli::Commands::Skills {
+            command: cli::AuthoringCommands::Create { name, description },
+        }) => {
+            let path = zij_config::authoring::create_skill(&args.cwd()?, name, description)
+                .map_err(|error| format!("could not create skill: {error}"))?;
+            println!("created skill scaffold {}", path.display());
+            return Ok(());
+        }
+        Some(cli::Commands::Commands {
+            command: cli::AuthoringCommands::Create { name, description },
+        }) => {
+            let path = zij_config::authoring::create_command(&args.cwd()?, name, description)
+                .map_err(|error| format!("could not create command: {error}"))?;
+            println!("created command scaffold {}", path.display());
+            return Ok(());
+        }
         Some(cli::Commands::Worktree { reference, path, detach }) => {
             return create_worktree(&args.cwd()?, reference, path.as_deref(), *detach);
         }

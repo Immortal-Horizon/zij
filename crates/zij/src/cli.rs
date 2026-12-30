@@ -36,6 +36,16 @@ pub enum Commands {
         #[command(subcommand)]
         command: ContextCommands,
     },
+    /// Scaffold a workspace-local skill.
+    Skills {
+        #[command(subcommand)]
+        command: AuthoringCommands,
+    },
+    /// Scaffold a workspace-local slash command.
+    Commands {
+        #[command(subcommand)]
+        command: AuthoringCommands,
+    },
     /// Run a session, headless
     Run {
         /// Prompt text
@@ -341,6 +351,18 @@ pub enum ContextCommands {
     Instructions,
     /// Print visible and ignored context paths with bounded reasons
     Ignores,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum AuthoringCommands {
+    /// Create a new scaffold and refuse to overwrite an existing file.
+    Create {
+        /// Name, optionally nested with `/`.
+        name: String,
+        /// Short description used in frontmatter.
+        #[arg(long, default_value = "")]
+        description: String,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]

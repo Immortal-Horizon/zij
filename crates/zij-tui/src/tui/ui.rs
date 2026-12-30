@@ -2008,6 +2008,17 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
             ]))
         })
         .collect::<Vec<_>>();
+    let columns = if area.width >= 96 {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
+            .split(area)
+    } else {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(100), Constraint::Length(0)])
+            .split(area)
+    };
     let mut state = ListState::default();
     state.select(Some(app.file_index.min(items.len().saturating_sub(1))));
     frame.render_stateful_widget(
@@ -2020,9 +2031,48 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
                     .title(format!(" @ files · {} · Enter attach · type filter ", app.file_filter)),
             )
             .highlight_style(Style::default().bg(palette.picked).add_modifier(Modifier::BOLD)),
-        area,
+        columns[0],
         &mut state,
     );
+    if columns[1].width > 0 {
+        let selected_path =
+            matching.get(app.file_index).and_then(|index| app.file_candidates.get(*index));
+        let preview = selected_path.map_or_else(
+            || "Select a file to preview it.".to_owned(),
+            |relative| {
+                let path = std::env::current_dir().ok().map(|root| root.join(relative));
+                let Some(path) = path else { return "Workspace is unavailable.".to_owned() };
+                let Ok(metadata) = std::fs::metadata(&path) else {
+                    return "File is unavailable or outside the current workspace.".to_owned();
+                };
+                if metadata.len() > crate::tui::context::MAX_TEXT_FILE_BYTES {
+                    return format!(
+                        "{}\n\nPreview skipped: file is larger than {} KiB.",
+                        relative,
+                        crate::tui::context::MAX_TEXT_FILE_BYTES / 1024
+                    );
+                }
+                match std::fs::read(&path) {
+                    Ok(bytes) if bytes.iter().any(|byte| *byte == 0) => {
+                        format!("{}\n\nBinary file · {} bytes", relative, metadata.len())
+                    }
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        let text = text.chars().take(8_000).collect::<String>();
+                        format!("{}\n\n{}", relative, text)
+                    }
+                    Err(error) => format!("{}\n\nPreview failed: {error}", relative),
+                }
+            },
+        );
+        frame.render_widget(
+            Paragraph::new(safe_terminal_text(&preview))
+                .style(palette.base())
+                .wrap(Wrap { trim: false })
+                .block(Block::default().borders(Borders::ALL).title(" preview ")),
+            columns[1],
+        );
+    }
 }
 
 fn draw_plan(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
