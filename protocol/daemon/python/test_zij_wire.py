@@ -3,9 +3,11 @@ import socket
 import struct
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from zij_wire import ProtocolError, read_frame, request, write_frame
+from zij_client import ZijDaemonClient
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "v1"
 
@@ -75,6 +77,25 @@ class WireContractTests(unittest.TestCase):
                 read_frame(reader, maximum=maximum)
             reader.close()
             writer.close()
+
+    def test_python_client_rejects_non_success_status(self):
+        if not hasattr(socket, "AF_UNIX"):
+            self.skipTest("reference client uses Unix sockets")
+        client, server = socket.socketpair()
+
+        def serve_once():
+            read_frame(server)
+            write_frame(server, {"protocol": 1, "status": "error", "data": {"error": "no"}})
+            server.close()
+
+        worker = threading.Thread(target=serve_once)
+        worker.start()
+        reference = ZijDaemonClient("unused")
+        with mock.patch.object(reference, "socket_path", "unused"):
+            with mock.patch("zij_client.socket.socket", return_value=client):
+                with self.assertRaisesRegex(ProtocolError, "no"):
+                    reference.health()
+        worker.join()
 
 
 if __name__ == "__main__":
