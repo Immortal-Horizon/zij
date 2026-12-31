@@ -1565,43 +1565,6 @@ mod tests {
         request
     }
 
-    struct RejectingBrokerConnector(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-    impl WorkerBrokerConnector for RejectingBrokerConnector {
-        fn connect<'a>(&'a self) -> BoxFuture<'a, Result<BoxedWorkerBrokerIo, String>> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Err("test broker unavailable".into()) })
-        }
-    }
-
-    #[tokio::test]
-    async fn one_shot_proxy_uses_the_host_broker_connector() {
-        use tokio::io::AsyncReadExt;
-
-        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let broker = Arc::new(RejectingBrokerConnector(Arc::clone(&connections)));
-        let proxy = start_egress_proxy(&request(WorkspaceAccess::None), broker)
-            .await
-            .expect("worker proxy starts");
-        let address: std::net::SocketAddr = proxy
-            .proxy_url
-            .strip_prefix("socks5h://")
-            .expect("SOCKS proxy URL")
-            .parse()
-            .expect("SOCKS proxy address");
-        let mut client = tokio::net::TcpStream::connect(address).await.expect("connect to proxy");
-        let mut response = [0_u8; 1];
-        let closed =
-            tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut response))
-                .await
-                .expect("proxy closes when its host connector rejects the channel")
-                .expect("read proxy close");
-
-        assert_eq!(closed, 0);
-        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
-        drop(proxy);
-    }
-
     #[cfg(unix)]
     #[test]
     fn worker_context_uses_the_preopened_workspace_descriptor() {

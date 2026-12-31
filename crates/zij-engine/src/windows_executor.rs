@@ -422,7 +422,6 @@ impl WindowsSandboxBackend {
                 memory_bytes: effective.memory_bytes,
                 process_count: effective.process_count,
                 workspace_isolation,
-                egress_broker: false,
             },
         )
         .map_err(|error| {
