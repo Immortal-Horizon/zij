@@ -43,13 +43,9 @@ mod system_daemon;
 mod windows_executor;
 #[cfg(windows)]
 pub use windows_executor::WindowsSandboxExecutor;
-#[cfg(windows)]
-pub use zij_sandbox_windows::windows_worker;
 #[cfg(target_os = "linux")]
 mod worker_executor;
 #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
 pub use zij_sandbox_bsd::BsdWorkerRuntimeHost;
 #[cfg(target_os = "linux")]
 pub use zij_sandbox_linux::LinuxWorkerRuntimeHost;
-#[cfg(windows)]
-pub use zij_sandbox_windows::WindowsWorkerRuntimeHost;

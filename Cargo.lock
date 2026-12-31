@@ -10658,16 +10658,8 @@ dependencies = [
 name = "zij-sandbox-windows"
 version = "2.0.0"
 dependencies = [
- "neurust-core",
- "serde",
- "serde_json",
- "sha2 0.10.9",
  "tempfile",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
  "zij-sandbox",
- "zij-tools",
 ]
 
 [[package]]

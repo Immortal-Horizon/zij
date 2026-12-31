@@ -318,16 +318,6 @@ pub enum Commands {
         #[command(subcommand)]
         command: SandboxCommands,
     },
-    /// Print this user's AppContainer SID for provisioning the selected workspace ACL
-    #[cfg(windows)]
-    WorkerSid {
-        /// Test AppContainer and job assignment without running any worker code
-        #[arg(long)]
-        verify_launch: bool,
-    },
-    /// Register this user's AppContainer profile for the selected workspace without changing ACLs
-    #[cfg(windows)]
-    WorkerRegister {},
     /// Internal daemon process entry point
     #[command(name = "__daemon", hide = true)]
     InternalDaemon {

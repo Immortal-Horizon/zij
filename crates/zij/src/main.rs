@@ -81,7 +81,7 @@ fn main() {
             }
         };
         if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
-            std::sync::Arc::new(zij_engine::WindowsWorkerRuntimeHost::new()),
+            std::sync::Arc::new(zij_tools::worker_runtime::NoopWorkerRuntimeHost),
         )) {
             eprintln!("zij worker: {error}");
             std::process::exit(1);
