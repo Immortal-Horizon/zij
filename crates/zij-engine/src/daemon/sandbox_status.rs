@@ -23,15 +23,11 @@ pub(super) async fn verify_worker_backend() -> Result<(), String> {
 pub(super) fn worker_sandbox_warning() -> Option<&'static str> {
     #[cfg(target_os = "freebsd")]
     {
-        Some(
-            "FreeBSD is using the limited Capsicum-only profile: read, glob, grep, write, edit, and patch workers are confined to one workspace capability; hard-link writes require approval. Scheduled runs are limited to those filesystem tools. Worker-created network sockets are not blocked, brokered egress is unavailable, and per-worker PID ceilings are unavailable.",
-        )
+        Some("Native BSD sandboxing is currently on hold; running via noop backend.")
     }
     #[cfg(target_os = "openbsd")]
     {
-        Some(
-            "OpenBSD pledge/unveil supports workspace-only read, glob, grep, write, edit, and patch workers, including scheduled filesystem-only tasks. Hard-linked writes require approval. Network and process creation are blocked; memory is bounded with per-process RLIMIT_DATA and RLIMIT_STACK. Other worker types fail closed.",
-        )
+        Some("Native BSD sandboxing is currently on hold; running via noop backend.")
     }
     #[cfg(windows)]
     {

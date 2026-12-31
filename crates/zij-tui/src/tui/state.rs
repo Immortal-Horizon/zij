@@ -12103,7 +12103,7 @@ fn sandbox_mode_notice(
             capability.as_key()
         ),
         SandboxMode::Minimal if cfg!(target_os = "freebsd") => format!(
-            "FreeBSD Capsicum does not block worker-created network sockets or enforce descendant process counts for {}.",
+            "Native BSD sandboxing is currently on hold; {} runs through the explicit noop backend.",
             capability.as_key()
         ),
         SandboxMode::Minimal if cfg!(target_os = "linux") && capability == Capability::Browser => {

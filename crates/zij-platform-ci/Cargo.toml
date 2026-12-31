@@ -6,19 +6,5 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# Exercise the actual boundary probes without pulling in Servo or audio.
-[[test]]
-name = "bsd_sandbox_boundary"
-path = "../zij/tests/bsd_sandbox_boundary.rs"
-
-[target.'cfg(any(target_os = "freebsd", target_os = "openbsd"))'.dev-dependencies]
-zij = { package = "zij-sandbox-bsd", path = "../zij-sandbox-bsd", version = "2.0.0" }
-libc = "0.2"
-tempfile.workspace = true
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-neurust-worker.workspace = true
-tokio.workspace = true
-
 [lints]
 workspace = true

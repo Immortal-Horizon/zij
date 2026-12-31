@@ -204,10 +204,7 @@ fn print_capability_notice(response: &zij_client::protocol::Response) {
             .get("system_service")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        #[cfg(target_os = "freebsd")]
-        let platform_profile = "FreeBSD Capsicum";
-        #[cfg(target_os = "openbsd")]
-        let platform_profile = "OpenBSD pledge/unveil";
+        let platform_profile = "the deferred BSD sandbox backend";
         if system_service {
             eprintln!(
                 "warning: the system daemon is active, but this Zij Agent build has no verified {platform_profile} worker backend; tools and scheduled tasks requiring OS sandboxing are unavailable"

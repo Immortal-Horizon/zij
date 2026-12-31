@@ -14,10 +14,11 @@ pub(super) async fn execute_claimed_task(
     use neurust_store::scheduled_tasks::RunState;
 
     let fail = |error: String| Some((RunState::Failed, Some(error)));
-    if !cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")) {
+    if !cfg!(target_os = "linux") {
         let _ = (&state, &claim, &shutdown);
         return fail(
-            "scheduled execution is available only with the Linux worker sandbox or a BSD filesystem-only profile".to_owned(),
+            "scheduled execution is available only with the verified Linux sandbox backend"
+                .to_owned(),
         );
     }
     let definitions = match state.store.task_generation(claim.run.generation) {
@@ -38,20 +39,6 @@ pub(super) async fn execute_claimed_task(
         }
     };
     let task = stored_task.task;
-    #[cfg(target_os = "freebsd")]
-    if !crate::scheduled_tasks::supports_freebsd_capsicum_task(&task) {
-        return fail(format!(
-            "task {:?} is unavailable on FreeBSD: Capsicum scheduled runs are limited to built-in filesystem tools without egress; worker-created sockets are not blocked and per-worker PID ceilings are unavailable",
-            task.id
-        ));
-    }
-    #[cfg(target_os = "openbsd")]
-    if !crate::scheduled_tasks::supports_openbsd_pledge_task(&task) {
-        return fail(format!(
-            "task {:?} is unavailable on OpenBSD: pledge/unveil scheduled runs require built-in filesystem tools, no egress, and process_count = 1; memory limits apply per process",
-            task.id
-        ));
-    }
     if task
         .policy
         .tools

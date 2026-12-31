@@ -184,51 +184,22 @@ pub(super) fn task_status_rows(
                     .filter(|grant| grant.allow_sensitive_reads)
                     .map(|grant| grant.name.clone())
                     .collect::<Vec<_>>(),
-                "platform_profile_warning": freebsd_task_profile_warning(&task),
-                "openbsd_profile_warning": openbsd_task_profile_warning(&task),
+                "platform_profile_warning": unsupported_platform_task_warning(&task),
+                "openbsd_profile_warning": Option::<&str>::None,
             }))
         })
         .collect()
 }
 
-pub(super) fn freebsd_task_profile_warning(
+pub(super) fn unsupported_platform_task_warning(
     task: &crate::scheduled_tasks::TaskDefinition,
 ) -> Option<&'static str> {
-    #[cfg(target_os = "freebsd")]
-    {
-        if crate::scheduled_tasks::supports_freebsd_capsicum_task(task) {
-            Some(
-                "filesystem-only Capsicum profile: worker-created network sockets are not blocked; per-worker PID ceilings are unavailable",
-            )
-        } else {
-            Some(
-                "unavailable on FreeBSD: scheduled runs support only built-in filesystem tools with no egress",
-            )
-        }
-    }
-    #[cfg(not(target_os = "freebsd"))]
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
     {
         let _ = task;
-        None
+        Some("Native BSD sandboxing is currently on hold; scheduled execution is unavailable.")
     }
-}
-
-pub(super) fn openbsd_task_profile_warning(
-    task: &crate::scheduled_tasks::TaskDefinition,
-) -> Option<&'static str> {
-    #[cfg(target_os = "openbsd")]
-    {
-        if crate::scheduled_tasks::supports_openbsd_pledge_task(task) {
-            Some(
-                "pledge/unveil filesystem-only profile: network and process creation are blocked; memory limits apply per process",
-            )
-        } else {
-            Some(
-                "unavailable on OpenBSD: scheduled runs require built-in filesystem tools, no egress, and process_count = 1",
-            )
-        }
-    }
-    #[cfg(not(target_os = "openbsd"))]
+    #[cfg(not(any(target_os = "freebsd", target_os = "openbsd")))]
     {
         let _ = task;
         None
