@@ -9,7 +9,6 @@ use crate::tool::{
     read::ReadTool, shell::ShellTool, webfetch::WebFetchTool, websearch::WebSearchTool,
     write::WriteTool,
 };
-use futures_util::future::BoxFuture;
 use neurust_core::tool::ToolContext;
 use neurust_core::tool::ToolOutput;
 #[cfg(target_os = "linux")]
@@ -33,25 +32,6 @@ mod os_boundary;
 type PreopenedExternalRoots = Vec<crate::tool::OpenedWorkspaceRoot>;
 #[cfg(windows)]
 type PreopenedExternalRoots = Vec<()>;
-
-/// A host-provided worker-side channel to the daemon's egress broker.
-///
-/// The worker runtime owns the SOCKS protocol and call fencing; the launcher
-/// chooses how this private channel reaches the daemon (for example, a Unix
-/// socket or an inherited/named-pipe stream).
-pub trait WorkerBrokerIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-
-impl<T> WorkerBrokerIo for T where T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-
-/// A boxed bidirectional broker stream supplied by the host.
-pub type BoxedWorkerBrokerIo = Box<dyn WorkerBrokerIo>;
-
-/// Opens a private, per-connection channel from a worker to its host broker.
-pub trait WorkerBrokerConnector: Send + Sync {
-    /// Connect to the daemon broker. The broker still authenticates each
-    /// execution ID and fence generation carried by the worker protocol.
-    fn connect<'a>(&'a self) -> BoxFuture<'a, Result<BoxedWorkerBrokerIo, String>>;
-}
 
 /// Host-specific filesystem paths and capability adapters for a worker.
 pub trait WorkerRuntimeHost: Send + Sync {
@@ -123,74 +103,28 @@ pub struct NoopWorkerRuntimeHost;
 
 impl WorkerRuntimeHost for NoopWorkerRuntimeHost {}
 
-struct UnavailableWorkerBrokerConnector;
-
-impl WorkerBrokerConnector for UnavailableWorkerBrokerConnector {
-    fn connect<'a>(&'a self) -> BoxFuture<'a, Result<BoxedWorkerBrokerIo, String>> {
-        Box::pin(async { Err("host did not provide a worker egress broker connector".into()) })
-    }
-}
-
 /// Run bounded requests until the host closes a persistent worker channel.
-///
-/// This convenience entry point has no broker transport. Network-capable calls
-/// fail closed; hosts that support brokered egress should call
-/// [`run_stdio_with_broker`] or [`run_stdio_with_broker_and_host`].
 pub async fn run_stdio() -> Result<(), String> {
-    run_stdio_with_broker(Arc::new(UnavailableWorkerBrokerConnector)).await
+    run_stdio_with_host(Arc::new(NoopWorkerRuntimeHost)).await
 }
 
-/// Run the bounded worker protocol using the host's broker transport.
-///
-/// This is the entry point for launchers whose broker channel is not a Unix
-/// socket. Calls without egress never open the connector.
-pub async fn run_stdio_with_broker(broker: Arc<dyn WorkerBrokerConnector>) -> Result<(), String> {
-    run_stdio_with_broker_and_host(broker, Arc::new(NoopWorkerRuntimeHost)).await
-}
-
-/// Run the bounded worker protocol with host-specific setup and broker transport.
-pub async fn run_stdio_with_broker_and_host(
-    broker: Arc<dyn WorkerBrokerConnector>,
-    host: Arc<dyn WorkerRuntimeHost>,
-) -> Result<(), String> {
+/// Run the bounded worker protocol with host-specific filesystem setup.
+pub async fn run_stdio_with_host(host: Arc<dyn WorkerRuntimeHost>) -> Result<(), String> {
     use tokio::io::{stdin, stdout};
-
     let mut input = stdin();
     let mut output = stdout();
-    run_worker_stream(&mut input, &mut output, broker, host).await
+    run_worker_stream(&mut input, &mut output, host).await
 }
 
-/// Run the bounded worker protocol with host setup and no broker transport.
-pub async fn run_stdio_with_host(host: Arc<dyn WorkerRuntimeHost>) -> Result<(), String> {
-    run_stdio_with_broker_and_host(Arc::new(UnavailableWorkerBrokerConnector), host).await
-}
-
-/// Run one persistent MCP server behind the worker-local, call-fenced SOCKS
-/// proxy. The daemon owns the outer worker's cgroup and broker grant; this
-/// process owns the MCP child's stdio and cannot open destination sockets.
+/// Run one persistent MCP server with direct networking inside the selected sandbox.
 #[cfg(target_os = "linux")]
 pub async fn run_mcp_stdio() -> Result<(), String> {
-    run_mcp_stdio_with_broker_and_host(
-        Arc::new(UnavailableWorkerBrokerConnector),
-        Arc::new(NoopWorkerRuntimeHost),
-    )
-    .await
+    run_mcp_stdio_with_host(Arc::new(NoopWorkerRuntimeHost)).await
 }
 
-/// Run an MCP worker using host-specific broker-network setup.
 #[cfg(target_os = "linux")]
 pub async fn run_mcp_stdio_with_host(host: Arc<dyn WorkerRuntimeHost>) -> Result<(), String> {
-    run_mcp_stdio_with_broker_and_host(Arc::new(UnavailableWorkerBrokerConnector), host).await
-}
-
-/// Run an MCP worker with an explicit broker transport and host setup.
-#[cfg(target_os = "linux")]
-pub async fn run_mcp_stdio_with_broker_and_host(
-    broker: Arc<dyn WorkerBrokerConnector>,
-    host: Arc<dyn WorkerRuntimeHost>,
-) -> Result<(), String> {
     use tokio::io::{stdin, stdout};
-
     let mut input = stdin();
     let mut output = stdout();
     let mut service: Option<McpService> = None;
@@ -200,13 +134,7 @@ pub async fn run_mcp_stdio_with_broker_and_host(
                 "MCP server configuration changed during worker lifetime".into(),
             ),
             None => {
-                match McpService::spawn(
-                    request.server.clone(),
-                    Arc::clone(&broker),
-                    Arc::clone(&host),
-                )
-                .await
-                {
+                match McpService::spawn(request.server.clone(), Arc::clone(&host)).await {
                     Ok(active) => service = Some(active),
                     Err(error) => {
                         let response = McpWorkerResponse {
@@ -269,8 +197,7 @@ impl McpRequestResult {
 impl McpService {
     async fn spawn(
         spec: neurust_core::tool::worker::McpServerSpec,
-        broker: Arc<dyn WorkerBrokerConnector>,
-        host: Arc<dyn WorkerRuntimeHost>,
+        _host: Arc<dyn WorkerRuntimeHost>,
     ) -> Result<Self, String> {
         use std::process::Stdio;
         use tokio::process::Command;
@@ -392,25 +319,12 @@ where
 /// lifetime and resource cgroup.
 #[cfg(target_os = "linux")]
 pub async fn run_shell_job_stdio() -> Result<i32, String> {
-    run_shell_job_stdio_with_broker_and_host(
-        Arc::new(UnavailableWorkerBrokerConnector),
-        Arc::new(NoopWorkerRuntimeHost),
-    )
-    .await
+    run_shell_job_stdio_with_host(Arc::new(NoopWorkerRuntimeHost)).await
 }
 
-/// Run one background shell worker using host-specific broker-network setup.
+/// Run one background shell worker with host-specific filesystem setup.
 #[cfg(target_os = "linux")]
 pub async fn run_shell_job_stdio_with_host(
-    host: Arc<dyn WorkerRuntimeHost>,
-) -> Result<i32, String> {
-    run_shell_job_stdio_with_broker_and_host(Arc::new(UnavailableWorkerBrokerConnector), host).await
-}
-
-/// Run one background shell worker with an explicit broker transport.
-#[cfg(target_os = "linux")]
-pub async fn run_shell_job_stdio_with_broker_and_host(
-    broker: Arc<dyn WorkerBrokerConnector>,
     host: Arc<dyn WorkerRuntimeHost>,
 ) -> Result<i32, String> {
     use std::process::Stdio;
@@ -559,7 +473,6 @@ where
 async fn run_worker_stream<R, W>(
     input: &mut R,
     output: &mut W,
-    broker: Arc<dyn WorkerBrokerConnector>,
     host: Arc<dyn WorkerRuntimeHost>,
 ) -> Result<(), String>
 where
@@ -578,8 +491,7 @@ where
                     write_response(&mut *output, &request, &response).await?;
                     continue;
                 }
-                run_request_with_proxy(request.clone(), Arc::clone(&broker), Arc::clone(&host))
-                    .await
+                run_request_with_host(request.clone(), Arc::clone(&host)).await
             };
         write_response(&mut *output, &request, &response).await?;
     }
@@ -589,20 +501,11 @@ where
 /// Execute one allowlisted worker request. Exported for protocol tests and
 /// alternate host launchers; it never accepts a host `ToolContext`.
 pub async fn run_request(request: WorkerRequest) -> WorkerResponse {
-    run_request_with_broker(request, Arc::new(UnavailableWorkerBrokerConnector)).await
+    run_request_with_host(request, Arc::new(NoopWorkerRuntimeHost)).await
 }
 
-/// Execute one request using a host-provided egress broker transport.
-pub async fn run_request_with_broker(
+async fn run_request_with_host(
     request: WorkerRequest,
-    broker: Arc<dyn WorkerBrokerConnector>,
-) -> WorkerResponse {
-    run_request_with_proxy(request, broker, Arc::new(NoopWorkerRuntimeHost)).await
-}
-
-async fn run_request_with_proxy(
-    request: WorkerRequest,
-    _broker: Arc<dyn WorkerBrokerConnector>,
     host: Arc<dyn WorkerRuntimeHost>,
 ) -> WorkerResponse {
     let response = |outcome| WorkerResponse {
@@ -972,7 +875,7 @@ fn host_workspace_filesystem(
     #[cfg(windows)]
     if filesystem.is_none() {
         return Err(
-            "Windows workers require a daemon-brokered workspace filesystem; direct workspace access is disabled"
+            "Windows workers require a host-provided workspace filesystem; direct workspace access is disabled"
                 .into(),
         );
     }
@@ -1447,7 +1350,7 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error.contains("require a daemon-brokered workspace filesystem"));
+        assert!(error.contains("require a host-provided workspace filesystem"));
     }
 
     #[cfg(windows)]
@@ -1481,7 +1384,7 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error.contains("require a daemon-brokered workspace filesystem"));
+        assert!(error.contains("require a host-provided workspace filesystem"));
     }
 
     #[cfg(windows)]
@@ -1679,21 +1582,6 @@ mod tests {
         ));
     }
 
-    struct RejectBrokerNetworkSetup;
-
-    impl WorkerRuntimeHost for RejectBrokerNetworkSetup {}
-
-    #[tokio::test]
-    async fn direct_broker_webfetch_skips_worker_socket_setup() {
-        let response = run_request_with_proxy(
-            request(WorkspaceAccess::None),
-            Arc::new(UnavailableWorkerBrokerConnector),
-            Arc::new(RejectBrokerNetworkSetup),
-        )
-        .await;
-        assert!(!format!("{:?}", response.outcome).contains("host setup probe"));
-    }
-
     #[tokio::test]
     async fn persistent_runtime_returns_one_response_per_request() {
         use tokio::io::AsyncWriteExt;
@@ -1708,14 +1596,9 @@ mod tests {
         host.shutdown().await.unwrap();
         let (mut worker_input, mut worker_output) = tokio::io::split(worker);
 
-        run_worker_stream(
-            &mut worker_input,
-            &mut worker_output,
-            Arc::new(UnavailableWorkerBrokerConnector),
-            Arc::new(NoopWorkerRuntimeHost),
-        )
-        .await
-        .unwrap();
+        run_worker_stream(&mut worker_input, &mut worker_output, Arc::new(NoopWorkerRuntimeHost))
+            .await
+            .unwrap();
 
         let first_response = read_response(&mut host, &first).await.unwrap();
         let second_response = read_response(&mut host, &second).await.unwrap();
@@ -1735,14 +1618,9 @@ mod tests {
         host.shutdown().await.unwrap();
         let (mut worker_input, mut worker_output) = tokio::io::split(worker);
 
-        run_worker_stream(
-            &mut worker_input,
-            &mut worker_output,
-            Arc::new(UnavailableWorkerBrokerConnector),
-            Arc::new(NoopWorkerRuntimeHost),
-        )
-        .await
-        .unwrap();
+        run_worker_stream(&mut worker_input, &mut worker_output, Arc::new(NoopWorkerRuntimeHost))
+            .await
+            .unwrap();
 
         let first_response = read_response(&mut host, &first).await.unwrap();
         let second_response = read_response(&mut host, &second).await.unwrap();

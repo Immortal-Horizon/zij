@@ -8,7 +8,6 @@ use super::{ToolContext, ToolOutput, ZijToolDefinition, object_schema};
 use futures_util::future::BoxFuture;
 use neurust_core::error::{Error, Result};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 pub mod html;
 
@@ -144,16 +143,13 @@ pub struct WebFetchTool {
     /// mandatory for that client and system proxy environment variables are
     /// ignored.
     proxy: Option<String>,
-    /// Present in workers whose only network path is a private stream to the
-    /// daemon's destination-checking broker.
-    worker_egress: Option<crate::worker_http::WorkerFetchEgress>,
 }
 
 impl WebFetchTool {
     /// The default wait when the model passes no `timeout`.
     #[must_use]
     pub fn new(timeout_ms: u64, user_agent: impl Into<String>) -> Self {
-        WebFetchTool { timeout_ms, user_agent: user_agent.into(), proxy: None, worker_egress: None }
+        WebFetchTool { timeout_ms, user_agent: user_agent.into(), proxy: None }
     }
 
     /// Build a worker-only fetcher whose requests must pass through a SOCKS
@@ -161,23 +157,6 @@ impl WebFetchTool {
     #[must_use]
     pub fn with_worker_proxy(mut self, proxy: impl Into<String>) -> Self {
         self.proxy = Some(proxy.into());
-        self
-    }
-
-    /// Build a worker fetcher that sends HTTP bytes over inherited broker
-    /// streams and never opens a worker-local socket.
-    #[must_use]
-    pub fn with_worker_egress(
-        mut self,
-        connector: Arc<dyn crate::worker_runtime::WorkerBrokerConnector>,
-        execution_id: impl Into<String>,
-        fence_generation: u64,
-    ) -> Self {
-        self.worker_egress = Some(crate::worker_http::WorkerFetchEgress {
-            connector,
-            execution_id: execution_id.into(),
-            fence_generation,
-        });
         self
     }
 
@@ -286,62 +265,44 @@ impl ZijToolDefinition for WebFetchTool {
             let client = client_builder
                 .build()
                 .map_err(|error| Error::tool("webfetch", error.to_string()))?;
-            let (status, content_type, challenged, base, redirect_url, bytes, over_limit) =
-                if let Some(egress) = &self.worker_egress {
-                    crate::worker_http::worker_http_get(
-                        egress,
-                        &url,
-                        timeout_ms,
-                        &self.user_agent,
-                        accept_header(&format),
-                        MAX_RESPONSE_BYTES,
-                    )
-                    .await
-                    .map_err(|err| Error::tool("webfetch", format!("{url}: {err}")))?
-                    .into_tuple()
-                } else {
-                    let response = send(&client, &url, &format, timeout_ms, &self.user_agent)
-                        .await
-                        .map_err(|err| Error::tool("webfetch", format!("{url}: {err}")))?;
-                    let status = response.status().as_u16();
-                    let content_type = response
-                        .headers()
-                        .get("content-type")
-                        .and_then(|value| value.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    let challenged = response
-                        .headers()
-                        .get("cf-mitigated")
-                        .and_then(|value| value.to_str().ok())
-                        .is_some_and(|value| value.eq_ignore_ascii_case("challenge"));
-                    let base = response.url().to_string();
-                    let redirect_url = response
-                        .headers()
-                        .get(reqwest::header::LOCATION)
-                        .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
-                        .map(|location| {
-                            let location = location.to_str().map_err(|error| error.to_string())?;
-                            let target =
-                                response.url().join(location).map_err(|error| error.to_string())?;
-                            if !matches!(target.scheme(), "http" | "https")
-                                || !target.username().is_empty()
-                                || target.password().is_some()
-                                || target.host_str().is_none()
-                            {
-                                return Err(
-                                    "redirect used an unsupported or credentialed URL".to_owned()
-                                );
-                            }
-                            Ok(target.to_string())
-                        })
-                        .transpose()
-                        .map_err(|error| Error::tool("webfetch", format!("{url}: {error}")))?;
-                    let (bytes, over_limit) = read_capped(response, MAX_RESPONSE_BYTES)
-                        .await
-                        .map_err(|err| Error::tool("webfetch", format!("{url}: {err}")))?;
-                    (status, content_type, challenged, base, redirect_url, bytes, over_limit)
-                };
+            let response = send(&client, &url, &format, timeout_ms, &self.user_agent)
+                .await
+                .map_err(|err| Error::tool("webfetch", format!("{url}: {err}")))?;
+            let status = response.status().as_u16();
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let challenged = response
+                .headers()
+                .get("cf-mitigated")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("challenge"));
+            let base = response.url().to_string();
+            let redirect_url = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))
+                .map(|location| {
+                    let location = location.to_str().map_err(|error| error.to_string())?;
+                    let target =
+                        response.url().join(location).map_err(|error| error.to_string())?;
+                    if !matches!(target.scheme(), "http" | "https")
+                        || !target.username().is_empty()
+                        || target.password().is_some()
+                        || target.host_str().is_none()
+                    {
+                        return Err("redirect used an unsupported or credentialed URL".to_owned());
+                    }
+                    Ok(target.to_string())
+                })
+                .transpose()
+                .map_err(|error| Error::tool("webfetch", format!("{url}: {error}")))?;
+            let (bytes, over_limit) = read_capped(response, MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|err| Error::tool("webfetch", format!("{url}: {err}")))?;
             if let Some(redirect_url) = redirect_url {
                 return Err(Error::tool(
                     "webfetch",
@@ -359,7 +320,7 @@ impl ZijToolDefinition for WebFetchTool {
             // A sandbox worker cannot publish a host spill path: its private
             // scratch tree disappears with the process. Keep the interactive
             // spill behavior, but return an honest bounded prefix to the host.
-            let worker_mode = self.proxy.is_some() || self.worker_egress.is_some();
+            let worker_mode = self.proxy.is_some();
             let (body_text, spilled, output_reference, spill_note) = if worker_mode {
                 let (prefix, truncated) = worker_output_prefix(&rendered);
                 (
@@ -486,92 +447,6 @@ fn declared_destination(input: &Value) -> neurust_core::tool::NetworkAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker_http::{WorkerFetchEgress, worker_http_get};
-
-    #[cfg(any(unix, windows))]
-    #[tokio::test]
-    async fn worker_fetch_returns_redirect_without_opening_an_unapproved_stream() {
-        use futures_util::future::BoxFuture;
-        use neurust_core::tool::worker::{EgressOpenResponse, EgressOpenStatus, PROTOCOL_VERSION};
-        use neurust_worker::{read_egress_open, write_egress_open_response};
-        use std::sync::Mutex;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        struct FakeBroker {
-            destinations: Arc<Mutex<Vec<neurust_core::tool::NetworkDestination>>>,
-        }
-
-        impl crate::worker_runtime::WorkerBrokerConnector for FakeBroker {
-            fn connect<'a>(
-                &'a self,
-            ) -> BoxFuture<
-                'a,
-                std::result::Result<crate::worker_runtime::BoxedWorkerBrokerIo, String>,
-            > {
-                let destinations = Arc::clone(&self.destinations);
-                Box::pin(async move {
-                    let (worker, mut broker) = tokio::io::duplex(64 * 1024);
-                    tokio::spawn(async move {
-                        let open = read_egress_open(&mut broker).await.expect("valid open");
-                        destinations
-                            .lock()
-                            .expect("destination lock")
-                            .push(open.destination.clone());
-                        write_egress_open_response(
-                            &mut broker,
-                            &open,
-                            &EgressOpenResponse {
-                                protocol: PROTOCOL_VERSION,
-                                execution_id: open.execution_id.clone(),
-                                fence_generation: open.fence_generation,
-                                request_id: open.request_id.clone(),
-                                status: EgressOpenStatus::Connected,
-                            },
-                        )
-                        .await
-                        .expect("admit broker stream");
-                        let mut request = Vec::new();
-                        let mut byte = [0; 1];
-                        while !request.ends_with(b"\r\n\r\n") {
-                            broker.read_exact(&mut byte).await.expect("HTTP request bytes");
-                            request.push(byte[0]);
-                            assert!(request.len() < 16 * 1024, "HTTP headers are bounded");
-                        }
-                        let response = b"HTTP/1.1 302 Found\r\nLocation: http://final.example/page\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice();
-                        broker.write_all(response).await.expect("HTTP response bytes");
-                    });
-                    Ok(Box::new(worker) as crate::worker_runtime::BoxedWorkerBrokerIo)
-                })
-            }
-        }
-
-        let destinations = Arc::new(Mutex::new(Vec::new()));
-        let egress = WorkerFetchEgress {
-            connector: Arc::new(FakeBroker { destinations: Arc::clone(&destinations) }),
-            execution_id: "exec_test".into(),
-            fence_generation: 7,
-        };
-        let fetched = worker_http_get(
-            &egress,
-            "http://start.example/first",
-            5_000,
-            "test-agent/1",
-            "text/plain",
-            MAX_RESPONSE_BYTES,
-        )
-        .await
-        .expect("brokered HTTP fetch");
-
-        assert_eq!(fetched.status, 302);
-        assert_eq!(fetched.redirect_url.as_deref(), Some("http://final.example/page"));
-        assert_eq!(fetched.final_url, "http://start.example/first");
-        assert!(fetched.bytes.is_empty());
-        assert!(!fetched.over_limit);
-        assert_eq!(
-            *destinations.lock().expect("destination lock"),
-            vec![neurust_core::tool::NetworkDestination { host: "start.example".into(), port: 80 }]
-        );
-    }
 
     #[tokio::test]
     async fn direct_fetch_does_not_follow_redirects() {

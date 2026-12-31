@@ -677,9 +677,9 @@ pub fn from_config(config: &neurust_core::config::WebSearchConfig, user_agent: &
     registry
 }
 
-/// Rebuilds only the nonsecret configured search providers inside a worker,
-/// with their requests forced through its daemon-issued proxy.
-pub fn from_worker_config(config: &crate::worker::WebSearchWorkerConfig, proxy: &str) -> Registry {
+/// Rebuild a worker registry from its nonsecret configuration. Workers use
+/// their direct sandbox network path; no daemon egress transport is involved.
+pub fn from_worker_config(config: &crate::worker::WebSearchWorkerConfig, _proxy: &str) -> Registry {
     use neurust_core::config::WebSearchSelection;
     let selection = match config.provider.as_ref() {
         None => Selection::Any,
@@ -687,39 +687,7 @@ pub fn from_worker_config(config: &crate::worker::WebSearchWorkerConfig, proxy: 
         Some(WebSearchSelection::Provider(id)) if id.trim().is_empty() => Selection::Any,
         Some(WebSearchSelection::Provider(id)) => Selection::Provider(id.trim().to_string()),
     };
-    searxng::build_with_worker_proxy(
-        Some(selection),
-        &config.providers,
-        &config.user_agent,
-        Some(proxy.to_owned()),
-    )
-}
-
-/// Rebuilds configured SearXNG providers to use per-call daemon broker streams
-/// without opening worker-local sockets.
-pub fn from_worker_config_with_egress(
-    config: &crate::worker::WebSearchWorkerConfig,
-    connector: std::sync::Arc<dyn crate::worker_runtime::WorkerBrokerConnector>,
-    execution_id: impl Into<String>,
-    fence_generation: u64,
-) -> Registry {
-    use neurust_core::config::WebSearchSelection;
-    let selection = match config.provider.as_ref() {
-        None => Selection::Any,
-        Some(WebSearchSelection::Off) => Selection::Off,
-        Some(WebSearchSelection::Provider(id)) if id.trim().is_empty() => Selection::Any,
-        Some(WebSearchSelection::Provider(id)) => Selection::Provider(id.trim().to_string()),
-    };
-    searxng::build_with_worker_egress(
-        Some(selection),
-        &config.providers,
-        &config.user_agent,
-        crate::worker_http::WorkerFetchEgress {
-            connector,
-            execution_id: execution_id.into(),
-            fence_generation,
-        },
-    )
+    searxng::build(Some(selection), &config.providers, &config.user_agent)
 }
 
 #[cfg(test)]

@@ -35,7 +35,6 @@ pub mod toolbox;
 pub mod util;
 pub mod worker;
 #[cfg(any(unix, windows))]
-pub mod worker_http;
 #[cfg(any(unix, windows))]
 pub mod worker_runtime;
 
