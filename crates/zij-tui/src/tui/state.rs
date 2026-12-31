@@ -12202,11 +12202,7 @@ mod session_policy_tests {
         let mut modes = BTreeMap::new();
         modes.insert(
             SandboxCapability::Shell,
-            SandboxSelection {
-                mode: SandboxMode::Minimal,
-                acknowledged: true,
-                ..SandboxSelection::default()
-            },
+            SandboxSelection { mode: SandboxMode::Minimal, acknowledged: true },
         );
         let text = session_policy_text(
             &modes,
