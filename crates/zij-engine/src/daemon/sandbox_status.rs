@@ -8,13 +8,15 @@ pub(super) async fn verify_worker_backend() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     let capabilities = runner.capabilities().map_err(|error| error.to_string())?;
-    if capabilities.synthetic_root || capabilities.name == "noop" {
+    if capabilities.synthetic_root {
         Ok(())
     } else {
-        Err(format!(
-            "sandbox backend `{}` did not provide a verified execution profile",
-            capabilities.name
-        ))
+        Err(capabilities.deficiency_note.unwrap_or_else(|| {
+            format!(
+                "sandbox backend `{}` did not provide a verified execution profile",
+                capabilities.name
+            )
+        }))
     }
 }
 
