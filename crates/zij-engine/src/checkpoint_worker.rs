@@ -3,12 +3,11 @@
 #[cfg(target_os = "linux")]
 use std::io::{Read, Write};
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 #[cfg(target_os = "linux")]
-const WORKSPACE: &str = "/workspace";
 
 /// Run one closed checkpoint operation from the fixed sandbox entry point.
 pub fn run_stdio() -> Result<(), String> {
@@ -24,7 +23,9 @@ pub fn run_stdio() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn run_linux_stdio() -> Result<(), String> {
-    let git_executable = Path::new(zij_sandbox_linux::EXECUTABLES_DIRECTORY).join("0");
+    let git_executable = std::env::var_os("ZIJ_CHECKPOINT_GIT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(zij_sandbox_linux::EXECUTABLES_DIRECTORY).join("0"));
     let mut bytes = Vec::new();
     std::io::stdin()
         .take(MAX_REQUEST_BYTES + 1)
@@ -35,7 +36,9 @@ fn run_linux_stdio() -> Result<(), String> {
     }
     let request: zij_protocol::checkpoints::Operation = serde_json::from_slice(&bytes)
         .map_err(|error| format!("invalid checkpoint request: {error}"))?;
-    let workspace = Path::new(WORKSPACE);
+    let workspace = std::env::var_os("NEURUST_WORKSPACE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/workspace"));
     let git_entry = workspace.join(".git");
     let result = match std::fs::symlink_metadata(&git_entry) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(
@@ -46,11 +49,11 @@ fn run_linux_stdio() -> Result<(), String> {
                 .to_owned(),
         ),
         Ok(metadata) if metadata.is_dir() => {
-            crate::checkpoints::execute(workspace, &git_executable, request)
+            crate::checkpoints::execute(&workspace, &git_executable, request)
         }
         Ok(_) => Err("workspace `.git` entry is neither a directory nor a linked-worktree file".to_owned()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            crate::checkpoints::execute(workspace, &git_executable, request)
+            crate::checkpoints::execute(&workspace, &git_executable, request)
         }
         Err(error) => Err(format!("cannot inspect workspace `.git` entry: {error}")),
     };

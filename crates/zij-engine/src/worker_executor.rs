@@ -371,6 +371,18 @@ impl LinuxSandboxExecutor {
         if write_operation {
             require_checkpoint_hardlink_approval(&workspace_root, &approvals.hardlink_paths)?;
         }
+        if let Some(runner) = &self.sandbox_runner {
+            return self
+                .run_checkpoint_with_runner(
+                    runner,
+                    &workspace_root,
+                    operation,
+                    write_operation,
+                    external_git_dir.as_deref(),
+                    MAX_RESPONSE_BYTES,
+                )
+                .await;
+        }
         let git = zij_sandbox::worker_sandbox::find_executable("git")?
             .canonicalize()
             .map_err(|error| format!("cannot resolve Git executable: {error}"))?;
@@ -476,6 +488,82 @@ impl LinuxSandboxExecutor {
         if !status.success() {
             return Err(format!("checkpoint worker exited with {status}"));
         }
+        serde_json::from_slice::<Result<serde_json::Value, String>>(&response)
+            .map_err(|error| format!("invalid checkpoint worker response: {error}"))?
+    }
+
+    async fn run_checkpoint_with_runner(
+        &self,
+        runner: &crate::sandbox_runner::SandboxRunner,
+        workspace_root: &Path,
+        operation: zij_protocol::checkpoints::Operation,
+        write_operation: bool,
+        external_git_dir: Option<&Path>,
+        max_response_bytes: usize,
+    ) -> Result<serde_json::Value, String> {
+        let git = zij_sandbox::worker_sandbox::find_executable("git")?.canonicalize().map_err(|error| error.to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mode = if runner.backend_name() == "noop" { zij_sandbox::SandboxMode::Off } else { zij_sandbox::SandboxMode::Enforce };
+        let spec = zij_sandbox::SandboxSpec {
+            mode,
+            program: executable.clone(),
+            args: vec!["__checkpoint_worker".into()],
+            workdir: if mode == zij_sandbox::SandboxMode::Off { workspace_root.to_path_buf() } else { PathBuf::from("/workspace") },
+            mount_workspace: false,
+            limits: zij_sandbox::ResourceLimits {
+                memory_bytes: Some(256 * 1024 * 1024),
+                process_count: Some(16),
+                timeout: Some(Duration::from_secs(30)),
+                output_bytes: Some(max_response_bytes),
+            },
+            ..zij_sandbox::SandboxSpec::new(executable.clone(), workspace_root)
+        };
+        let mut mounts = vec![
+            zij_sandbox::MountSpec::host_bind(
+                &executable,
+                &executable,
+                zij_sandbox::MountAccess::ReadOnly,
+                "checkpoint-worker",
+            ),
+            zij_sandbox::MountSpec::host_bind(
+                &git,
+                if mode == zij_sandbox::SandboxMode::Enforce { Path::new("/zij/bin/0") } else { &git },
+                zij_sandbox::MountAccess::ReadOnly,
+                "checkpoint-git",
+            ),
+        ];
+        if let Some(git_dir) = external_git_dir {
+            mounts.push(zij_sandbox::MountSpec::host_bind(
+                git_dir,
+                git_dir,
+                if write_operation { zij_sandbox::MountAccess::ReadWrite } else { zij_sandbox::MountAccess::ReadOnly },
+                "checkpoint-git-dir",
+            ));
+        }
+        let mut env = vec![
+            zij_sandbox::EnvDirective { key: "NEURUST_WORKSPACE_ROOT".into(), value: if mode == zij_sandbox::SandboxMode::Off { workspace_root.to_string_lossy().into_owned() } else { "/workspace".into() }, sandbox_only: false, origin: "checkpoint".into() },
+            zij_sandbox::EnvDirective { key: "ZIJ_CHECKPOINT_GIT".into(), value: if mode == zij_sandbox::SandboxMode::Off { git.to_string_lossy().into_owned() } else { "/zij/bin/0".into() }, sandbox_only: false, origin: "checkpoint".into() },
+        ];
+        let layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = vec![
+            Box::new(zij_sandbox::WorkspaceLayer::new(workspace_root.to_path_buf(), if write_operation { zij_sandbox::MountAccess::ReadWrite } else { zij_sandbox::MountAccess::ReadOnly })),
+            Box::new(zij_sandbox::DeclarativeLayer { id: "checkpoint".into(), stage: zij_sandbox::LayerStage::Tool, mounts, env: std::mem::take(&mut env) }),
+        ];
+        let (_, child) = runner.spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture).map_err(|error| error.to_string())?;
+        let mut child = tokio::process::Child::from_std(child.into_inner()).map_err(|error| error.to_string())?;
+        let mut stdin = child.stdin.take().ok_or_else(|| "checkpoint worker stdin was not created".to_owned())?;
+        let mut stdout = child.stdout.take().ok_or_else(|| "checkpoint worker stdout was not created".to_owned())?;
+        let request = serde_json::to_vec(&operation).map_err(|error| error.to_string())?;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        stdin.write_all(&request).await.map_err(|error| error.to_string())?;
+        drop(stdin);
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), stdout.take((max_response_bytes + 1) as u64).read_to_end(&mut response))
+            .await
+            .map_err(|_| "checkpoint worker timed out".to_owned())?
+            .map_err(|error| error.to_string())?;
+        if response.len() > max_response_bytes { return Err("checkpoint response exceeds the size limit".into()); }
+        let status = child.wait().await.map_err(|error| error.to_string())?;
+        if !status.success() { return Err(format!("checkpoint worker exited with {status}")); }
         serde_json::from_slice::<Result<serde_json::Value, String>>(&response)
             .map_err(|error| format!("invalid checkpoint worker response: {error}"))?
     }
