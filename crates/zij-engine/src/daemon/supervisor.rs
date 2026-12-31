@@ -348,20 +348,6 @@ pub(super) async fn serve_owned(exit_on_stdin_close: bool) -> Result<(), String>
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
         .map_err(|err| format!("cannot protect daemon directory {}: {err}", parent.display()))?;
     let _daemon_lock = acquire_daemon_lock(parent)?;
-    #[cfg(target_os = "linux")]
-    {
-        let recovered = zij_sandbox::worker_sandbox::recover_orphaned_worker_cgroups(
-            &zij_config::paths::state_dir(),
-        )
-        .await?;
-        if recovered > 0 {
-            tracing::warn!(
-                target: "zij::sandbox",
-                count = recovered,
-                "stopped worker cgroups left by a previous daemon run"
-            );
-        }
-    }
     let state = Arc::new(super::user_host::UserHost::new()?);
 
     match std::fs::symlink_metadata(&path) {
@@ -538,16 +524,6 @@ pub(super) async fn serve_system() -> Result<(), String> {
 
     let state_root = zij_config::paths::system_data_dir();
     let registry = Arc::new(super::user_host::UserHostRegistry::new(state_root));
-    #[cfg(target_os = "linux")]
-    {
-        let recovered = zij_sandbox::worker_sandbox::recover_orphaned_worker_cgroups(
-            &zij_config::paths::state_dir(),
-        )
-        .await?;
-        if recovered > 0 {
-            tracing::warn!(target: "zij::sandbox", count = recovered, "stopped worker cgroups left by a previous daemon run");
-        }
-    }
     let (mut supervisor, mut stopped) = DaemonSupervisor::new();
     let global_slots = Arc::new(tokio::sync::Semaphore::new(policy.max_scheduled_runs));
     // Restore every listed group member so schedules run without attached TUIs.

@@ -980,7 +980,8 @@ mod tests {
 
     #[test]
     fn windows_executor_allows_direct_host_networking() {
-        let destination = neurust_core::tool::NetworkDestination { host: "docs.example.com".into(), port: 443 };
+        let destination =
+            neurust_core::tool::NetworkDestination { host: "docs.example.com".into(), port: 443 };
         assert!(validate_egress_runtime(zij_tools::worker::SHELL, &[destination]).is_ok());
     }
 }

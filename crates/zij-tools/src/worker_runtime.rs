@@ -302,11 +302,13 @@ impl McpService {
         } else {
             host.prepare_broker_network()?;
             let connector = Arc::clone(&broker);
-            Some(start_scoped_socks5_proxy(move || {
-                let connector = Arc::clone(&connector);
-                async move { connector.connect().await }
-            })
-            .await?)
+            Some(
+                start_scoped_socks5_proxy(move || {
+                    let connector = Arc::clone(&connector);
+                    async move { connector.connect().await }
+                })
+                .await?,
+            )
         };
 
         let program = spec.command.first().ok_or("MCP server executable is missing")?;

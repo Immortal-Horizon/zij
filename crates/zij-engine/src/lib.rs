@@ -18,7 +18,6 @@ mod session_wire;
 // Native IPC/process setup is audited here; tests also follow the daemon wire layout.
 #[allow(unsafe_code, clippy::items_after_test_module)]
 pub mod daemon;
-pub mod egress_broker;
 pub mod local_models;
 pub mod mcp_oauth;
 pub mod mcp_oauth_discovery;
@@ -39,10 +38,6 @@ mod tool_output_store;
 pub use zij_browser as browser;
 #[cfg(any(unix, test))]
 mod system_daemon;
-// Worker broker adoption owns the inherited handles provisioned by the Windows launcher.
-#[cfg_attr(windows, allow(unsafe_code))]
-mod worker_broker;
-pub use worker_broker::ZijAgentWorkerBrokerConnector;
 
 #[cfg(windows)]
 mod windows_executor;

@@ -62,12 +62,9 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        if let Err(error) =
-            runtime.block_on(zij_tools::worker_runtime::run_stdio_with_broker_and_host(
-                std::sync::Arc::new(zij_engine::ZijAgentWorkerBrokerConnector),
-                std::sync::Arc::new(zij_engine::LinuxWorkerRuntimeHost),
-            ))
-        {
+        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
+            std::sync::Arc::new(zij_engine::LinuxWorkerRuntimeHost),
+        )) {
             eprintln!("zij worker: {error}");
             std::process::exit(1);
         }
@@ -83,12 +80,9 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        if let Err(error) =
-            runtime.block_on(zij_tools::worker_runtime::run_stdio_with_broker_and_host(
-                std::sync::Arc::new(zij_engine::ZijAgentWorkerBrokerConnector),
-                std::sync::Arc::new(zij_engine::WindowsWorkerRuntimeHost::new()),
-            ))
-        {
+        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
+            std::sync::Arc::new(zij_engine::WindowsWorkerRuntimeHost::new()),
+        )) {
             eprintln!("zij worker: {error}");
             std::process::exit(1);
         }
@@ -104,8 +98,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        match runtime.block_on(zij_tools::worker_runtime::run_shell_job_stdio_with_broker_and_host(
-            std::sync::Arc::new(zij_engine::ZijAgentWorkerBrokerConnector),
+        match runtime.block_on(zij_tools::worker_runtime::run_shell_job_stdio_with_host(
             std::sync::Arc::new(zij_engine::LinuxWorkerRuntimeHost),
         )) {
             Ok(0) => {}
@@ -127,12 +120,9 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        if let Err(error) =
-            runtime.block_on(zij_tools::worker_runtime::run_mcp_stdio_with_broker_and_host(
-                std::sync::Arc::new(zij_engine::ZijAgentWorkerBrokerConnector),
-                std::sync::Arc::new(zij_engine::LinuxWorkerRuntimeHost),
-            ))
-        {
+        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_mcp_stdio_with_host(
+            std::sync::Arc::new(zij_engine::LinuxWorkerRuntimeHost),
+        )) {
             eprintln!("zij MCP worker: {error}");
             std::process::exit(1);
         }
@@ -152,12 +142,9 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        if let Err(error) =
-            runtime.block_on(zij_tools::worker_runtime::run_stdio_with_broker_and_host(
-                std::sync::Arc::new(zij_engine::ZijAgentWorkerBrokerConnector),
-                std::sync::Arc::new(zij_engine::BsdWorkerRuntimeHost),
-            ))
-        {
+        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
+            std::sync::Arc::new(zij_engine::BsdWorkerRuntimeHost),
+        )) {
             eprintln!("zij worker: {error}");
             std::process::exit(1);
         }
@@ -177,12 +164,9 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        if let Err(error) =
-            runtime.block_on(zij_tools::worker_runtime::run_stdio_with_broker_and_host(
-                std::sync::Arc::new(zij_engine::ZijAgentWorkerBrokerConnector),
-                std::sync::Arc::new(zij_engine::BsdWorkerRuntimeHost),
-            ))
-        {
+        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
+            std::sync::Arc::new(zij_engine::BsdWorkerRuntimeHost),
+        )) {
             eprintln!("zij worker: {error}");
             std::process::exit(1);
         }
