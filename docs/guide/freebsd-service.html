@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FreeBSD system service · Documentation · zij</title>
-  <meta name="description" content="Install the multi-user FreeBSD daemon, grant workspace ACLs, and understand Capsicum limits.">
+  <meta name="description" content="Install the multi-user FreeBSD daemon and understand the current BSD sandbox limitation.">
   <link rel="icon" type="image/svg+xml" href="../assets/crest.svg">
   <script src="../assets/theme.js"></script>
   <link rel="stylesheet" href="../assets/partow.css">
@@ -54,7 +54,7 @@
             <article>
         <p class="crumb">Documentation <span>/</span> Security</p>
         <h1>FreeBSD system service</h1>
-        <p class="lead">The FreeBSD RC service runs as an unprivileged account and uses Capsicum for supported filesystem workers. It does not create or manage jails.</p>
+        <p class="lead">The FreeBSD RC service runs as an unprivileged account. Native Capsicum and jail execution are on hold, so the daemon uses the explicit noop profile and does not create or manage jails.</p>
         <section id="install"><h2>Install and start</h2><p>Install a FreeBSD build at <code>/usr/local/bin/zij</code>. Keep the service account and client group separate:</p>
           <div class="snippet"><div class="codebar"><span>Shell, as root</span></div><pre><code>pw groupadd zij
 pw groupadd zij-clients
@@ -87,7 +87,7 @@ su -m zij -c 'test -r /home/alice/project'</code></pre></div>
           <p>Remove the ACL entries using the filesystem's ACL syntax. After restoring the ACL, re-enable the workspace:</p>
           <div class="snippet"><div class="codebar"><span>Shell</span></div><pre><code>zij --directory /home/alice/project workspace restore</code></pre></div>
         </section>
-        <section id="limits"><h2>Sandbox and credential limits</h2><p>Capsicum confines supported built-in filesystem workers to granted workspace descriptors. It does not block worker-created network sockets or enforce a per-worker process-count ceiling. The profile supports filesystem-only scheduled tasks; shell, egress, MCP, and other unsupported grants are unavailable. Administrator policy can reject this profile when it requires stronger guarantees.</p><p>No FreeBSD per-user credential and execution helper is packaged yet. If OS keyring storage is selected without a helper, keyring operations fail closed instead of using config-file secrets. Use the configured file credential backend for unattended work until a helper is available.</p><p>Jail setup and management remain the administrator's responsibility. For OS details, consult <code>daemon(8)</code>, <code>rc.subr(8)</code>, <code>getfacl(1)</code>, and <code>setfacl(1)</code> on the installed release. See the <a href="https://github.com/Immortal-Horizon/zij/blob/dev/packaging/freebsd/README.md">FreeBSD packaging notes</a> for the service script configuration.</p></section>
+        <section id="limits"><h2>Sandbox and credential limits</h2><p>Native BSD sandboxing is currently on hold. The daemon reports the noop backend explicitly, and system-daemon workspace mutations fail closed. Use a per-user daemon when workspace mutation is required.</p><p>No FreeBSD per-user credential and execution helper is packaged yet. If OS keyring storage is selected without a helper, keyring operations fail closed instead of using config-file secrets. Use the configured file credential backend for unattended work until a helper is available.</p><p>Jail setup and management remain the administrator's responsibility. For OS details, consult <code>daemon(8)</code>, <code>rc.subr(8)</code>, <code>getfacl(1)</code>, and <code>setfacl(1)</code> on the installed release. See the <a href="https://github.com/Immortal-Horizon/zij/blob/dev/packaging/freebsd/README.md">FreeBSD packaging notes</a> for the service script configuration.</p></section>
         <a class="next" href="security.html">Next: Permissions and security</a>
       </article>
             <nav class="toc" aria-label="On this page"><h2>On this page</h2><a href="#install">Install and start</a><a href="#acl">Grant read and traversal access</a><a href="#revoke">Revoke and restore a workspace</a><a href="#limits">Sandbox and credential limits</a></nav>
