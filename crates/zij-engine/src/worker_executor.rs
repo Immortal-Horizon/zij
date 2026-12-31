@@ -66,8 +66,16 @@ pub(crate) struct LspServerHealth {
 
 struct PersistentLspWorker {
     lease: Option<SandboxWorkerLease>,
+    runner: Option<RunnerLspWorker>,
     health: LspServerHealth,
     sessions: std::collections::HashSet<String>,
+}
+
+struct RunnerLspWorker {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    backend: String,
 }
 
 /// Zij Agent's Linux backend binds the generic SDK lease to the daemon-owned
@@ -216,6 +224,12 @@ impl LinuxSandboxExecutor {
                     && let Err(error) = lease.stop().await
                 {
                     first_error.get_or_insert(error);
+                }
+                if let Some(mut runner) = worker.runner.take() {
+                    if let Err(error) = runner.child.kill().await {
+                        first_error.get_or_insert(format!("failed to stop LSP worker: {error}"));
+                    }
+                    let _ = runner.child.wait().await;
                 }
                 worker.health.state = "stopped".to_owned();
             }
@@ -751,6 +765,68 @@ impl LinuxSandboxExecutor {
         status.success().then(|| String::from_utf8_lossy(&output).into_owned())
     }
 
+    async fn spawn_lsp_with_runner(
+        &self,
+        request: &WorkerRequest,
+        pinned_executables: &[PathBuf],
+    ) -> Result<RunnerLspWorker, String> {
+        let runner = self.sandbox_runner.as_ref().ok_or_else(|| "sandbox runner is not configured".to_owned())?;
+        let root = request
+            .capabilities
+            .workspace_origin
+            .as_deref()
+            .ok_or_else(|| "LSP request has no workspace identity".to_owned())?
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mode = if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
+            zij_sandbox::SandboxMode::Off
+        } else {
+            zij_sandbox::SandboxMode::Enforce
+        };
+        let limits = zij_sandbox::ResourceLimits {
+            memory_bytes: Some(request.capabilities.memory_bytes),
+            process_count: Some(request.capabilities.process_count),
+            timeout: Some(Duration::from_millis(request.capabilities.timeout_ms)),
+            output_bytes: Some(request.capabilities.output_bytes as usize),
+        };
+        let spec = zij_sandbox::SandboxSpec {
+            mode,
+            program: executable.clone(),
+            args: vec!["__lsp_worker".into()],
+            workdir: if mode == zij_sandbox::SandboxMode::Off { root.clone() } else { PathBuf::from("/workspace") },
+            mount_workspace: false,
+            limits,
+            ..zij_sandbox::SandboxSpec::new(executable.clone(), root.clone())
+        };
+        let mut mounts = vec![zij_sandbox::MountSpec::host_bind(&executable, &executable, zij_sandbox::MountAccess::ReadOnly, "lsp-worker")];
+        for (index, path) in pinned_executables.iter().enumerate() {
+            mounts.push(zij_sandbox::MountSpec::host_bind(path, PathBuf::from("/zij/bin").join(index.to_string()), zij_sandbox::MountAccess::ReadOnly, "lsp-executable"));
+            if mode == zij_sandbox::SandboxMode::Enforce {
+                mounts.push(zij_sandbox::MountSpec::host_bind(path, path, zij_sandbox::MountAccess::ReadOnly, "lsp-executable-host-path"));
+            }
+        }
+        let layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = vec![
+            Box::new(zij_sandbox::WorkspaceLayer::new(root, zij_sandbox::MountAccess::ReadWrite)),
+            Box::new(zij_sandbox::DeclarativeLayer {
+                id: "lsp".into(),
+                stage: zij_sandbox::LayerStage::Tool,
+                mounts,
+                env: vec![zij_sandbox::EnvDirective {
+                    key: "NEURUST_WORKSPACE_ROOT".into(),
+                    value: if mode == zij_sandbox::SandboxMode::Off { request.capabilities.workspace_origin.as_ref().unwrap().to_string_lossy().into_owned() } else { "/workspace".into() },
+                    sandbox_only: false,
+                    origin: "lsp".into(),
+                }],
+            }),
+        ];
+        let (_, child) = runner.spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture).map_err(|error| error.to_string())?;
+        let mut child = tokio::process::Child::from_std(child.into_inner()).map_err(|error| error.to_string())?;
+        let stdin = child.stdin.take().ok_or_else(|| "LSP worker stdin was not created".to_owned())?;
+        let stdout = child.stdout.take().ok_or_else(|| "LSP worker stdout was not created".to_owned())?;
+        Ok(RunnerLspWorker { child, stdin, stdout, backend: runner.backend_name().to_owned() })
+    }
+
     async fn execute_persistent_lsp(
         &self,
         tool_name: &str,
@@ -795,12 +871,19 @@ impl LinuxSandboxExecutor {
             {
                 tracing::warn!(target: "zij::lsp", %error, "failed to stop superseded LSP worker");
             }
+            if let Some(worker) = workers.get_mut(&stale_key)
+                && let Some(mut runner) = worker.runner.take()
+            {
+                let _ = runner.child.kill().await;
+                let _ = runner.child.wait().await;
+            }
             if remove {
                 workers.remove(&stale_key);
             }
         }
         let entry = workers.entry(key).or_insert_with(|| PersistentLspWorker {
             lease: None,
+            runner: None,
             health: LspServerHealth {
                 session_id: "shared".to_owned(),
                 workspace: workspace.to_string_lossy().into_owned(),
@@ -823,7 +906,7 @@ impl LinuxSandboxExecutor {
         entry.sessions.insert(caller_session_id);
         entry.health.sessions = entry.sessions.iter().cloned().collect();
         entry.health.sessions.sort();
-        if entry.lease.is_none() {
+        if entry.lease.is_none() && entry.runner.is_none() {
             entry.health.state = "starting".to_owned();
             entry.health.last_error = None;
             let limits = WorkerLimits {
@@ -833,6 +916,27 @@ impl LinuxSandboxExecutor {
                 output_bytes: request.capabilities.output_bytes as usize,
             }
             .validate()?;
+            if self.sandbox_runner.is_some() {
+                match tokio::time::timeout_at(deadline, self.spawn_lsp_with_runner(&worker_request, &pinned_executables)).await {
+                    Ok(Ok(worker)) => {
+                        entry.runner = Some(worker);
+                        entry.health.state = "ready".to_owned();
+                    }
+                    Ok(Err(error)) => {
+                        entry.health.state = "failed".to_owned();
+                        entry.health.failures += 1;
+                        entry.health.last_error = Some(error.clone());
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        let error = "persistent LSP worker timed out during startup".to_owned();
+                        entry.health.state = "failed".to_owned();
+                        entry.health.failures += 1;
+                        entry.health.last_error = Some(error.clone());
+                        return Err(error);
+                    }
+                }
+            } else {
             let spec = SandboxLaunchSpec {
                 kind: SandboxWorkerKind::Tool {
                     session_id: lease_session_id.clone(),
@@ -863,6 +967,37 @@ impl LinuxSandboxExecutor {
                 Err(_) => {
                     let error = "persistent LSP worker timed out during startup".to_owned();
                     entry.health.state = "failed".to_owned();
+                    entry.health.failures += 1;
+                    entry.health.last_error = Some(error.clone());
+                    return Err(error);
+                }
+            }
+            }
+        }
+        if let Some(worker) = entry.runner.as_mut() {
+            entry.health.requests += 1;
+            write_request(&mut worker.stdin, &worker_request).await?;
+            let response = tokio::time::timeout(
+                Duration::from_millis(worker_request.capabilities.timeout_ms),
+                read_response(&mut worker.stdout, &worker_request),
+            )
+            .await
+            .map_err(|_| "LSP worker timed out".to_owned())??;
+            match response.outcome {
+                WorkerOutcome::Completed { output } => {
+                    entry.health.state = "ready".to_owned();
+                    if let Some(capabilities) = output.metadata.get("capabilities") {
+                        entry.health.capabilities = capabilities.clone();
+                    }
+                    let mut output = output;
+                    let backend_id = worker.backend.clone();
+                    let attestation = sandbox_attestation_for_runner(&worker_request, &backend_id);
+                    attach_verified_controls(&mut output, &attestation);
+                    return self.apply_lsp_edit_if_requested(context, request, output, capabilities).await;
+                }
+                WorkerOutcome::Failed { kind, message } => {
+                    let error = format!("{kind:?}: {message}");
+                    entry.health.state = "degraded".to_owned();
                     entry.health.failures += 1;
                     entry.health.last_error = Some(error.clone());
                     return Err(error);
@@ -1965,6 +2100,18 @@ fn attach_verified_controls(output: &mut ToolOutput, attestation: &SandboxAttest
     };
     metadata.insert("verified_controls".to_owned(), attestation.verified_controls_snapshot());
     output.metadata = Value::Object(metadata);
+}
+
+fn sandbox_attestation_for_runner(request: &WorkerRequest, backend: &str) -> SandboxAttestation {
+    let limits = WorkerLimits {
+        memory_bytes: request.capabilities.memory_bytes,
+        process_count: request.capabilities.process_count,
+        timeout: Duration::from_millis(request.capabilities.timeout_ms),
+        output_bytes: request.capabilities.output_bytes as usize,
+    };
+    let mut attestation = linux_lifetime_attestation(&request.capabilities, limits, &BTreeSet::new());
+    attestation.backend_id = backend.to_owned();
+    attestation
 }
 
 fn linux_lifetime_attestation(
