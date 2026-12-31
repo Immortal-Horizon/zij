@@ -1091,7 +1091,7 @@ pub fn bubblewrap_arguments(
     workspace: &WorkspaceGrant,
     broker: &BrokerSocket,
 ) -> Result<SandboxCommand, String> {
-    bubblewrap_arguments_with_entrypoint(bwrap, worker, workspace, Some(broker), "__worker", false)
+    bubblewrap_arguments_with_entrypoint(bwrap, worker, workspace, Some(broker), "__worker", true)
 }
 
 /// Build a host-process plan for an explicitly acknowledged Off profile.
@@ -1183,7 +1183,7 @@ pub fn bubblewrap_shell_job_arguments(
         workspace,
         Some(broker),
         "__shell_job",
-        false,
+        true,
     )
 }
 
@@ -1208,7 +1208,7 @@ pub fn bubblewrap_mcp_arguments(
         workspace,
         Some(broker),
         "__mcp_worker",
-        false,
+        true,
     )
 }
 

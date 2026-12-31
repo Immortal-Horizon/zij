@@ -1218,7 +1218,7 @@ wait"#
 
     #[cfg(unix)]
     #[test]
-    fn command_plan_has_fixed_runtime_and_no_ambient_network_or_environment() {
+    fn command_plan_has_fixed_runtime_and_shared_host_network() {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().expect("temporary root");
@@ -1256,7 +1256,7 @@ wait"#
 
         assert!(args.iter().any(|arg| arg == "--unshare-all"));
         assert!(args.iter().any(|arg| arg == "--clearenv"));
-        assert!(!args.iter().any(|arg| arg == "--share-net"));
+        assert!(args.iter().any(|arg| arg == "--share-net"));
         assert!(args.windows(3).any(|triple| triple == ["--ro-bind", "/usr", "/usr"]));
         assert!(
             args.windows(3).any(|triple| triple[0] == "--ro-bind" && triple[2] == "/workspace")
