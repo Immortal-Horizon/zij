@@ -679,7 +679,7 @@ pub fn from_config(config: &neurust_core::config::WebSearchConfig, user_agent: &
 
 /// Rebuild a worker registry from its nonsecret configuration. Workers use
 /// their direct sandbox network path; no daemon egress transport is involved.
-pub fn from_worker_config(config: &crate::worker::WebSearchWorkerConfig, _proxy: &str) -> Registry {
+pub fn from_worker_config(config: &crate::worker::WebSearchWorkerConfig) -> Registry {
     use neurust_core::config::WebSearchSelection;
     let selection = match config.provider.as_ref() {
         None => Selection::Any,

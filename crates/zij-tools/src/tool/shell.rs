@@ -25,27 +25,19 @@ const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 #[derive(Default)]
 pub struct ShellTool {
     config: neurust_shell::ShellConfig,
-    worker_proxy: Option<String>,
     shell: Option<neurust_shell::Shell>,
 }
 
 impl ShellTool {
     #[must_use]
     pub fn new(config: neurust_shell::ShellConfig) -> Self {
-        ShellTool { config, worker_proxy: None, shell: None }
+        ShellTool { config, shell: None }
     }
 
     /// The configuration this tool was built with, for a registry test.
     #[must_use]
     pub fn config(&self) -> &neurust_shell::ShellConfig {
         &self.config
-    }
-
-    /// Route subprocess network access through the daemon's scoped broker.
-    #[must_use]
-    pub fn with_worker_proxy(mut self, proxy_url: String) -> Self {
-        self.worker_proxy = Some(proxy_url);
-        self
     }
 
     #[must_use]
@@ -171,7 +163,7 @@ impl ZijToolDefinition for ShellTool {
     }
 
     fn egress_policy_scope(&self) -> neurust_core::tool::EgressPolicyScope {
-        neurust_core::tool::EgressPolicyScope::BrokerAllowlist
+        neurust_core::tool::EgressPolicyScope::Call
     }
 
     fn execute<'a>(
@@ -246,15 +238,6 @@ impl ZijToolDefinition for ShellTool {
                     process
                 }
             };
-            if let Some(proxy) = &self.worker_proxy {
-                process
-                    .env("ALL_PROXY", proxy)
-                    .env("all_proxy", proxy)
-                    .env("HTTP_PROXY", proxy)
-                    .env("http_proxy", proxy)
-                    .env("HTTPS_PROXY", proxy)
-                    .env("https_proxy", proxy);
-            }
             let mut child = process
                 .current_dir(&workdir)
                 .stdout(Stdio::piped())
@@ -630,10 +613,7 @@ mod tests {
             tool.network_access(&ctx(std::path::Path::new(".")), &json!({"id": "job_1"})),
             neurust_core::tool::NetworkAccess::None
         );
-        assert_eq!(
-            tool.egress_policy_scope(),
-            neurust_core::tool::EgressPolicyScope::BrokerAllowlist
-        );
+        assert_eq!(tool.egress_policy_scope(), neurust_core::tool::EgressPolicyScope::Call);
     }
 
     #[test]

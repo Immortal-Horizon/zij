@@ -36,8 +36,8 @@ type PreopenedExternalRoots = Vec<()>;
 /// Host-specific filesystem paths and capability adapters for a worker.
 pub trait WorkerRuntimeHost: Send + Sync {
     /// Open the workspace capability for this call when the host owns the
-    /// filesystem boundary (for example, a brokered filesystem on a platform
-    /// without inherited directory descriptors). The returned implementation
+    /// filesystem boundary (for example, a host-mediated filesystem on a
+    /// platform without inherited directory descriptors). The returned implementation
     /// must enforce every right and sensitive-path rule in `request`.
     ///
     /// `None` selects the runtime's verified platform implementation. Hosts
@@ -572,7 +572,6 @@ async fn run_request_with_host(
         return response(WorkerOutcome::Completed { output });
     }
 
-    let proxy_url: Option<String> = None;
     let tool: Arc<dyn ZijToolDefinition> = match request.tool.id.as_str() {
         crate::worker::READ if request.tool.config.is_null() => Arc::new(ReadTool),
         crate::worker::GLOB if request.tool.config.is_null() => Arc::new(GlobTool),
@@ -612,13 +611,7 @@ async fn run_request_with_host(
         }
         crate::worker::SHELL => {
             match parse_worker_config::<crate::worker::WrappedShellConfig>(&request) {
-                Ok(config) => {
-                    let tool = ShellTool::new(config.config);
-                    Arc::new(match proxy_url {
-                        Some(proxy) => tool.with_worker_proxy(proxy),
-                        None => tool,
-                    })
-                }
+                Ok(config) => Arc::new(ShellTool::new(config.config)),
                 Err(error) => {
                     return response(WorkerOutcome::Failed {
                         kind: WorkerFailureKind::Setup,
@@ -643,7 +636,7 @@ async fn run_request_with_host(
         crate::worker::WEBSEARCH => {
             match parse_worker_config::<crate::worker::WebSearchWorkerConfig>(&request) {
                 Ok(config) => {
-                    let registry = crate::search::from_worker_config(&config, "");
+                    let registry = crate::search::from_worker_config(&config);
                     Arc::new(WebSearchTool::new(registry))
                 }
                 Err(error) => {

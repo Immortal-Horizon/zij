@@ -62,7 +62,7 @@ impl ZijToolDefinition for BrowserTool {
     }
 
     fn egress_policy_scope(&self) -> EgressPolicyScope {
-        EgressPolicyScope::BrokerAllowlist
+        EgressPolicyScope::Call
     }
 
     fn permission_resources(&self, _context: &ToolContext, input: &Value) -> Vec<String> {
@@ -127,12 +127,12 @@ mod tests {
     }
 
     #[test]
-    fn browser_uses_unrestricted_tool_network_access_and_brokered_policy_scope() {
+    fn browser_uses_unrestricted_direct_network_access_and_call_scope() {
         let tool = BrowserTool;
         assert_eq!(
             tool.network_access(&context(), &json!({"url": "https://example.test"})),
             NetworkAccess::Unrestricted
         );
-        assert_eq!(tool.egress_policy_scope(), EgressPolicyScope::BrokerAllowlist);
+        assert_eq!(tool.egress_policy_scope(), EgressPolicyScope::Call);
     }
 }

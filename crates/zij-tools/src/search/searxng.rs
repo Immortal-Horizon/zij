@@ -67,8 +67,6 @@ pub struct Searxng {
     config: SearchProviderConfig,
     /// The host's user agent, put on every request.
     user_agent: String,
-    /// Optional explicit proxy used by a caller that deliberately requests one.
-    proxy: Option<String>,
 }
 
 impl Searxng {
@@ -77,12 +75,7 @@ impl Searxng {
         config: SearchProviderConfig,
         user_agent: impl Into<String>,
     ) -> Self {
-        Searxng { id: id.into(), config, user_agent: user_agent.into(), proxy: None }
-    }
-
-    fn with_worker_proxy(mut self, proxy: String) -> Self {
-        self.proxy = Some(proxy);
-        self
+        Searxng { id: id.into(), config, user_agent: user_agent.into() }
     }
 }
 
@@ -107,9 +100,7 @@ impl Provider for Searxng {
     }
 
     fn search<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Results, Failure>> {
-        Box::pin(
-            async move { run(&self.config, query, &self.user_agent, self.proxy.as_deref()).await },
-        )
+        Box::pin(async move { run(&self.config, query, &self.user_agent).await })
     }
 }
 
@@ -302,18 +293,12 @@ async fn run(
     config: &SearchProviderConfig,
     query: &Query,
     user_agent: &str,
-    proxy: Option<&str>,
 ) -> Result<Results, Failure> {
     let endpoint = endpoint(config)?;
     let url = url_with_query(&endpoint, config, query);
 
-    let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if let Some(proxy) = proxy {
-        let proxy = reqwest::Proxy::all(proxy)
-            .map_err(|_| Failure::Malformed("worker proxy URL is invalid".to_owned()))?;
-        client = client.no_proxy().proxy(proxy);
-    }
-    let response = client
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(classify_transport)?
         .get(&url)
@@ -372,14 +357,13 @@ pub fn build(
     configs: &HashMap<String, SearchProviderConfig>,
     user_agent: &str,
 ) -> super::Registry {
-    build_with_transports(selection, configs, user_agent, None)
+    build_direct(selection, configs, user_agent)
 }
 
-fn build_with_transports(
+fn build_direct(
     selection: Option<super::Selection>,
     configs: &HashMap<String, SearchProviderConfig>,
     user_agent: &str,
-    proxy: Option<String>,
 ) -> super::Registry {
     let mut registry = super::Registry::new();
     let mut ceiling = 0usize;
@@ -394,12 +378,7 @@ fn build_with_transports(
     configs.sort_by_key(|(id, _)| *id);
     for (id, config) in configs {
         ceiling = ceiling.max(config.max_results.max(1));
-        let provider = Searxng::new(id.clone(), config.clone(), user_agent);
-        let provider = match &proxy {
-            Some(proxy) => provider.with_worker_proxy(proxy.clone()),
-            None => provider,
-        };
-        registry.add(std::sync::Arc::new(provider));
+        registry.add(std::sync::Arc::new(Searxng::new(id.clone(), config.clone(), user_agent)));
     }
     if let Some(selection) = selection {
         registry.set_selection(selection);

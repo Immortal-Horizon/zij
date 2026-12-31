@@ -239,7 +239,7 @@ impl ZijToolDefinition for SandboxTool {
     }
 
     fn egress_policy_scope(&self) -> neurust_core::tool::EgressPolicyScope {
-        neurust_core::tool::EgressPolicyScope::BrokerAllowlist
+        neurust_core::tool::EgressPolicyScope::Call
     }
 
     fn container_run_request(
