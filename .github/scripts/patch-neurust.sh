@@ -13,7 +13,7 @@ if awk '/^name = / { sdk = ($0 == "name = \"neurust-core\"") }
     exit 0
 fi
 
-NEURUST_REVISION=e061ce7d2f346dfd7972dfb65496288c42826bbf
+NEURUST_REVISION=bbf5897200ade2134c559a64b70eed0df5f5bce1
 NEURUST_REPOSITORY=https://github.com/Immortal-Horizon/neurust.git
 
 temp_root=${TMPDIR:-${RUNNER_TEMP:-/tmp}}
