@@ -1969,8 +1969,7 @@ fn workspace_mutation_requested(tool: &ToolRegistration, input: &Value) -> bool 
     }) {
         return true;
     }
-    tool.container_run_request(input)
-        .is_some_and(|request| request.is_ok_and(|request| request.read_write_workspace))
+    false
 }
 
 #[cfg(all(

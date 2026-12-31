@@ -8,7 +8,7 @@
 //! wants an agent talking to its own service does not, and gets an engine with
 //! no tools in it.
 
-use neurust_core::config::{Config, SandboxConfig, ToolsConfig};
+use neurust_core::config::{Config, ToolsConfig};
 use neurust_core::identity::Identity;
 use neurust_core::tool::ToolRegistration;
 use neurust_core::tool::ToolRegistry;
@@ -17,8 +17,7 @@ use std::sync::Arc;
 
 use crate::search;
 use crate::tool::{
-    edit, glob, grep, patch, question, read, registration, sandbox, shell, task, webfetch,
-    websearch, write,
+    edit, glob, grep, patch, question, read, registration, shell, task, webfetch, websearch, write,
 };
 
 /// The built-in tools, with no configuration applied.
@@ -86,7 +85,6 @@ pub fn from_config_with_consent(
     builtin_with_consent(
         search::from_config(&config.websearch, &identity.user_agent()),
         consent,
-        config.sandbox.clone(),
         shell_config(config),
         config.tools,
         config.formatter.clone(),
@@ -104,7 +102,6 @@ pub fn from_config_with_consent_and_shell(
     builtin_with_shell_service(
         search::from_config(&config.websearch, &identity.user_agent()),
         consent,
-        config.sandbox.clone(),
         shell_config(config),
         config.tools,
         config.formatter.clone(),
@@ -125,7 +122,6 @@ pub fn builtin_with_search(search: search::Registry) -> ToolRegistry {
     builtin_with_consent(
         search,
         None,
-        SandboxConfig::default(),
         ShellConfig::default(),
         ToolsConfig::default(),
         neurust_core::config::FormatterConfig::Disabled,
@@ -142,7 +138,6 @@ pub fn builtin_with_search(search: search::Registry) -> ToolRegistry {
 pub fn builtin_with_consent(
     search: search::Registry,
     consent: Option<Arc<search::consent::ConsentGate>>,
-    sandbox: SandboxConfig,
     config_shell: ShellConfig,
     config_tools: ToolsConfig,
     config_formatter: neurust_core::config::FormatterConfig,
@@ -151,7 +146,6 @@ pub fn builtin_with_consent(
     builtin_with_shell_service(
         search,
         consent,
-        sandbox,
         config_shell,
         config_tools,
         config_formatter,
@@ -164,7 +158,6 @@ pub fn builtin_with_consent(
 fn builtin_with_shell_service(
     search: search::Registry,
     consent: Option<Arc<search::consent::ConsentGate>>,
-    sandbox: SandboxConfig,
     config_shell: ShellConfig,
     config_tools: ToolsConfig,
     config_formatter: neurust_core::config::FormatterConfig,
@@ -188,7 +181,6 @@ fn builtin_with_shell_service(
             config_tools.webfetch_timeout_ms(),
             user_agent,
         ))),
-        registration(Arc::new(sandbox::SandboxTool::new(sandbox))),
         registration(Arc::new(task::TaskTool)),
         registration(Arc::new(question::QuestionTool)),
     ];

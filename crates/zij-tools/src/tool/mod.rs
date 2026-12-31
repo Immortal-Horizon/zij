@@ -19,7 +19,6 @@ pub mod lsp;
 pub mod patch;
 pub mod question;
 pub mod read;
-pub mod sandbox;
 pub mod shell;
 pub mod skill;
 pub mod task;
