@@ -260,7 +260,7 @@ struct McpService {
     _child: tokio::process::Child,
     input: tokio::process::ChildStdin,
     output: tokio::io::BufReader<tokio::process::ChildStdout>,
-    proxy: ScopedSocks5Proxy,
+    proxy: Option<ScopedSocks5Proxy>,
 }
 
 #[cfg(target_os = "linux")]
@@ -297,37 +297,44 @@ impl McpService {
         use std::process::Stdio;
         use tokio::process::Command;
 
-        host.prepare_broker_network()?;
-        let connector = Arc::clone(&broker);
-        let proxy = start_scoped_socks5_proxy(move || {
-            let connector = Arc::clone(&connector);
-            async move { connector.connect().await }
-        })
-        .await?;
+        let proxy = if host.use_direct_network() {
+            None
+        } else {
+            host.prepare_broker_network()?;
+            let connector = Arc::clone(&broker);
+            Some(start_scoped_socks5_proxy(move || {
+                let connector = Arc::clone(&connector);
+                async move { connector.connect().await }
+            })
+            .await?)
+        };
 
         let program = spec.command.first().ok_or("MCP server executable is missing")?;
         let mut command = Command::new(program);
-        let http_proxy = format!("http://{}", proxy.http_address());
         command
             .args(spec.command.iter().skip(1))
             .env_clear()
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("HOME", "/tmp")
             .env("TMPDIR", "/tmp")
-            .env("ALL_PROXY", format!("socks5h://{}", proxy.address()))
-            .env("all_proxy", format!("socks5h://{}", proxy.address()))
-            .env("HTTP_PROXY", &http_proxy)
-            .env("http_proxy", &http_proxy)
-            .env("HTTPS_PROXY", &http_proxy)
-            .env("https_proxy", &http_proxy)
-            .env("NO_PROXY", "")
-            .env("no_proxy", "")
             .envs(&spec.environment)
             .current_dir(spec.cwd.as_deref().unwrap_or("/tmp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        if let Some(proxy) = &proxy {
+            let http_proxy = format!("http://{}", proxy.http_address());
+            command
+                .env("ALL_PROXY", format!("socks5h://{}", proxy.address()))
+                .env("all_proxy", format!("socks5h://{}", proxy.address()))
+                .env("HTTP_PROXY", &http_proxy)
+                .env("http_proxy", &http_proxy)
+                .env("HTTPS_PROXY", &http_proxy)
+                .env("https_proxy", &http_proxy)
+                .env("NO_PROXY", "")
+                .env("no_proxy", "");
+        }
         let mut child = command
             .spawn()
             .map_err(|error| format!("cannot start sandboxed MCP server process: {error}"))?;
@@ -347,17 +354,16 @@ async fn process_mcp_request(
     let scope = &request.call;
     let timeout_ms = scope.timeout_ms.min(service.spec.timeout_ms);
     let response_limit = (scope.output_bytes as usize).min(4 * 1024 * 1024);
-    let apply_scope = async {
-        service
-            .proxy
+    if let Some(proxy) = &service.proxy {
+        let result = proxy
             .set_scope(
                 (!scope.egress.is_empty()).then(|| scope.execution_id.clone()),
                 if scope.egress.is_empty() { 0 } else { scope.fence_generation },
             )
-            .await
-    };
-    if let Err(error) = apply_scope.await {
-        return McpRequestResult::Failed(error);
+            .await;
+        if let Err(error) = result {
+            return McpRequestResult::Failed(error);
+        }
     }
     let result = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
         let notification = request.method.starts_with("notifications/");
@@ -400,7 +406,9 @@ async fn process_mcp_request(
         }
     })
     .await;
-    let _ = service.proxy.set_scope(None, 0).await;
+    if let Some(proxy) = &service.proxy {
+        let _ = proxy.set_scope(None, 0).await;
+    }
     match result {
         Ok(Ok(result)) => McpRequestResult::Completed(result),
         Ok(Err(error)) => McpRequestResult::Failed(error),

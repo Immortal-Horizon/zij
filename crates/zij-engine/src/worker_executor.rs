@@ -1246,6 +1246,9 @@ impl LinuxSandboxExecutor {
         }
         let original_input = request.input.clone();
         if self.sandbox_runner.is_some() {
+            if let Some(output) = tool.prepare_worker(context, &request.input, &capabilities).await? {
+                return Ok(output);
+            }
             let output = self
                 .execute_worker_with_runner(tool.as_ref(), context, &request, &capabilities, &pinned_executables)
                 .await?;
@@ -2177,6 +2180,17 @@ async fn start_mcp_transport(
     }
     let timeout_ms =
         config.timeout_ms.unwrap_or(default_timeout.as_millis().min(u64::MAX as u128) as u64);
+    if let Some(runner) = &executor.sandbox_runner {
+        return start_mcp_transport_with_runner(
+            runner,
+            config,
+            &workspace_root,
+            &host_cwd,
+            default_timeout,
+            program,
+        )
+        .await;
+    }
     let spec = McpServerSpec {
         server_id: format!("mcp_{}", neurust_core::id::ascending()),
         command: std::iter::once(
@@ -2230,6 +2244,66 @@ async fn start_mcp_transport(
         next_fence: std::sync::atomic::AtomicU64::new(1),
         next_notification_id: std::sync::atomic::AtomicU64::new(1),
     }))
+}
+
+#[cfg(target_os = "linux")]
+async fn start_mcp_transport_with_runner(
+    runner: &crate::sandbox_runner::SandboxRunner,
+    config: neurust_mcp::McpServerConfig,
+    workspace_root: &Path,
+    host_cwd: &Path,
+    default_timeout: Duration,
+    program: PathBuf,
+) -> Result<Box<dyn neurust_mcp::mcp::transport::Transport>, String> {
+    let root = workspace_root.canonicalize().map_err(|error| error.to_string())?;
+    let relative = host_cwd.strip_prefix(&root).map_err(|_| "MCP cwd is outside workspace")?;
+    let mode = if runner.backend_name() == "noop" { zij_sandbox::SandboxMode::Off } else { zij_sandbox::SandboxMode::Enforce };
+    let spec = zij_sandbox::SandboxSpec {
+        mode,
+        program: program.clone(),
+        args: config.command.as_ref().map(|command| command.iter().skip(1).cloned().collect()).unwrap_or_default(),
+        workdir: if mode == zij_sandbox::SandboxMode::Off { host_cwd.to_path_buf() } else { PathBuf::from("/workspace").join(relative) },
+        mount_workspace: false,
+        limits: zij_sandbox::ResourceLimits {
+            memory_bytes: config.memory_bytes,
+            process_count: config.process_count,
+            timeout: Some(Duration::from_millis(config.timeout_ms.unwrap_or(default_timeout.as_millis() as u64))),
+            output_bytes: Some(4 * 1024 * 1024),
+        },
+        ..zij_sandbox::SandboxSpec::new(program.clone(), host_cwd.to_path_buf())
+    };
+    let mounts = vec![zij_sandbox::MountSpec::host_bind(
+        &program,
+        &program,
+        zij_sandbox::MountAccess::ReadOnly,
+        "mcp-executable",
+    )];
+    let env = config.environment.into_iter().map(|(key, value)| zij_sandbox::EnvDirective {
+        key,
+        value,
+        sandbox_only: false,
+        origin: "mcp-environment".into(),
+    }).collect();
+    let layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = vec![
+        Box::new(zij_sandbox::WorkspaceLayer::new(root, zij_sandbox::MountAccess::ReadWrite)),
+        Box::new(zij_sandbox::DeclarativeLayer { id: "mcp".into(), stage: zij_sandbox::LayerStage::Tool, mounts, env }),
+    ];
+    let (_, child) = runner
+        .spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture)
+        .map_err(|error| error.to_string())?;
+    let mut child = tokio::process::Child::from_std(child.into_inner()).map_err(|error| error.to_string())?;
+    let stdin = child.stdin.take().ok_or_else(|| "MCP server stdin was not piped".to_owned())?;
+    let stdout = child.stdout.take().ok_or_else(|| "MCP server stdout was not piped".to_owned())?;
+    tokio::spawn(async move {
+        if let Err(error) = child.wait().await {
+            tracing::debug!(target: "zij::mcp", %error, "MCP server exited");
+        }
+    });
+    Ok(Box::new(neurust_mcp::mcp::transport::StdioTransport::from_streams(
+        stdout,
+        stdin,
+        config.command.unwrap_or_default().join(" "),
+    )))
 }
 
 #[cfg(target_os = "linux")]
