@@ -2452,14 +2452,13 @@ fn run_context_command(
                     relative,
                     metadata.as_ref().map_or(0, std::fs::Metadata::len)
                 );
-                if *preview {
-                    if let Ok(bytes) = std::fs::read(&path)
-                        && bytes.len() <= zij_tui::tui::context::MAX_TEXT_FILE_BYTES as usize
-                        && !bytes.iter().any(|byte| *byte == 0)
-                    {
-                        let text = String::from_utf8_lossy(&bytes);
-                        println!("{}", text.chars().take(2_000).collect::<String>());
-                    }
+                if *preview
+                    && let Ok(bytes) = std::fs::read(&path)
+                    && bytes.len() <= zij_tui::tui::context::MAX_TEXT_FILE_BYTES as usize
+                    && !bytes.contains(&0)
+                {
+                    let text = String::from_utf8_lossy(&bytes);
+                    println!("{}", text.chars().take(2_000).collect::<String>());
                 }
             }
         }

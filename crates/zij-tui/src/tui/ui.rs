@@ -2061,7 +2061,7 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
                     );
                 }
                 match std::fs::read(&path) {
-                    Ok(bytes) if bytes.iter().any(|byte| *byte == 0) => {
+                    Ok(bytes) if bytes.contains(&0) => {
                         format!("{}\n\nBinary file · {} bytes", relative, metadata.len())
                     }
                     Ok(bytes) => {

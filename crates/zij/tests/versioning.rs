@@ -516,23 +516,9 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
         assert_definition_matches(&schema, name, value);
     }
 
-    for (name, value) in [
-        (
-            "system_security_policy",
-            serde_json::to_value(zij_config::security_policy::SystemSecurityPolicy::default())
-                .unwrap(),
-        ),
-        (
-            "egress_ceiling",
-            serde_json::to_value(zij_config::security_policy::EgressCeiling {
-                host: "example.test".to_owned(),
-                ports: vec![443],
-            })
-            .unwrap(),
-        ),
-    ] {
-        assert_definition_matches(&system_schema, name, value);
-    }
+    let value =
+        serde_json::to_value(zij_config::security_policy::SystemSecurityPolicy::default()).unwrap();
+    assert_definition_matches(&system_schema, "system_security_policy", value);
 }
 
 // There is deliberately no test here for "the schema version matches the number

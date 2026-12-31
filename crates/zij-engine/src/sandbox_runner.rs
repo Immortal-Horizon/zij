@@ -97,19 +97,19 @@ fn default_backend_name(mode: SandboxMode) -> &'static str {
 fn default_registry() -> BackendRegistry {
     #[cfg(target_os = "linux")]
     {
-        return zij_sandbox_linux::default_registry();
+        zij_sandbox_linux::default_registry()
     }
     #[cfg(target_os = "windows")]
     {
         let mut registry = BackendRegistry::with_noop();
         registry.register("noop", Arc::new(zij_sandbox_windows::WindowsNoopBackend));
-        return registry;
+        registry
     }
     #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
     {
         let mut registry = BackendRegistry::with_noop();
         registry.register("noop", Arc::new(zij_sandbox_bsd::BsdNoopBackend));
-        return registry;
+        registry
     }
     #[cfg(not(any(
         target_os = "linux",

@@ -20,17 +20,12 @@ pub enum SandboxBackendChoice {
     Noop,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxGrantAccess {
+    #[default]
     ReadOnly,
     ReadWrite,
-}
-
-impl Default for SandboxGrantAccess {
-    fn default() -> Self {
-        Self::ReadOnly
-    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]

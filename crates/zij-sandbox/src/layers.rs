@@ -21,7 +21,7 @@ pub trait SandboxLayer: Send + Sync {
     ) -> Result<(), SandboxError>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 #[repr(u8)]
 pub enum LayerStage {
     BaseOs = 10,
@@ -29,15 +29,10 @@ pub enum LayerStage {
     Workspace = 30,
     Scratch = 40,
     TopicalGrant = 50,
+    #[default]
     Extension = 60,
     Tool = 70,
     PolicyCeiling = 90,
-}
-
-impl Default for LayerStage {
-    fn default() -> Self {
-        Self::Extension
-    }
 }
 
 pub struct SandboxPlanBuilder {
@@ -148,6 +143,7 @@ impl SandboxComposer {
     pub fn new() -> Self {
         Self { layers: Vec::new() }
     }
+    #[must_use]
     pub fn with_layer(mut self, layer: impl SandboxLayer + 'static) -> Self {
         self.layers.push(Arc::new(layer));
         self
@@ -171,14 +167,9 @@ impl SandboxComposer {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct BaseOsLayer {
     pub include_shm: bool,
-}
-impl Default for BaseOsLayer {
-    fn default() -> Self {
-        Self { include_shm: false }
-    }
 }
 impl SandboxLayer for BaseOsLayer {
     fn name(&self) -> &str {
@@ -272,14 +263,9 @@ fn slug(path: &Path, index: usize) -> String {
     format!("{clean}-{index}")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ScratchLayer {
     pub tmpfs_size: Option<u64>,
-}
-impl Default for ScratchLayer {
-    fn default() -> Self {
-        Self { tmpfs_size: None }
-    }
 }
 impl SandboxLayer for ScratchLayer {
     fn name(&self) -> &str {
@@ -498,17 +484,17 @@ impl SandboxLayer for PolicyCeilingLayer {
             ));
         }
         let mut limits = ctx.spec.limits;
-        if let Some(max) = self.max_memory_bytes {
-            if limits.memory_bytes.is_some_and(|value| value > max) {
-                limits.memory_bytes = Some(max);
-                builder.warning(format!("memory limit capped at {max} bytes"));
-            }
+        if let Some(max) = self.max_memory_bytes
+            && limits.memory_bytes.is_some_and(|value| value > max)
+        {
+            limits.memory_bytes = Some(max);
+            builder.warning(format!("memory limit capped at {max} bytes"));
         }
-        if let Some(max) = self.max_process_count {
-            if limits.process_count.is_some_and(|value| value > max) {
-                limits.process_count = Some(max);
-                builder.warning(format!("process limit capped at {max}"));
-            }
+        if let Some(max) = self.max_process_count
+            && limits.process_count.is_some_and(|value| value > max)
+        {
+            limits.process_count = Some(max);
+            builder.warning(format!("process limit capped at {max}"));
         }
         builder.set_limits(limits);
         Ok(())

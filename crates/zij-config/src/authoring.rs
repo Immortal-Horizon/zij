@@ -4,16 +4,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(default)]
 struct SkillFrontmatter {
     description: String,
-}
-
-impl Default for SkillFrontmatter {
-    fn default() -> Self {
-        Self { description: String::new() }
-    }
 }
 
 const MAX_NAME_LEN: usize = 80;

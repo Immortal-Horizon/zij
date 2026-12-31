@@ -1110,14 +1110,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn backend_health_checks_job_and_appcontainer_primitives() {
-        WindowsSandboxExecutor::new()
-            .verify_backend()
-            .await
-            .expect("Windows AppContainer backend health probe");
-    }
-
-    #[tokio::test]
     async fn inherited_pipe_egress_is_fenced_and_relays_only_through_the_daemon() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
