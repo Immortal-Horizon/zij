@@ -135,6 +135,7 @@ impl SandboxPlanBuilder {
     }
 }
 
+#[derive(Clone)]
 pub struct SandboxComposer {
     layers: Vec<Arc<dyn SandboxLayer>>,
 }
@@ -309,6 +310,67 @@ impl SandboxLayer for ScratchLayer {
 pub struct ToolchainLayer {
     pub profile: String,
     pub paths: Vec<PathBuf>,
+}
+
+/// Browser-specific filesystem additions. Network policy remains owned by the
+/// host OS; this layer only provides an ephemeral profile and shared-memory
+/// mount plus optional read-only font/certificate roots.
+#[derive(Clone, Debug, Default)]
+pub struct BrowserLayer {
+    pub profile_dir: Option<PathBuf>,
+    pub font_dirs: Vec<PathBuf>,
+    pub certificate_dirs: Vec<PathBuf>,
+}
+
+impl SandboxLayer for BrowserLayer {
+    fn name(&self) -> &str {
+        "browser"
+    }
+
+    fn stage(&self) -> LayerStage {
+        LayerStage::Tool
+    }
+
+    fn apply(
+        &self,
+        _ctx: &ComposeContext,
+        builder: &mut SandboxPlanBuilder,
+    ) -> Result<(), SandboxError> {
+        builder.add_mount(MountSpec {
+            source: MountSource::Tmpfs { max_size_bytes: Some(256 * 1024 * 1024) },
+            target: PathBuf::from("/dev/shm"),
+            access: MountAccess::ReadWrite,
+            optional: false,
+            origin: self.name().into(),
+        })?;
+        if let Some(profile_dir) = &self.profile_dir {
+            builder.add_mount(MountSpec::host_bind(
+                profile_dir,
+                "/tmp/browser-profile",
+                MountAccess::ReadWrite,
+                self.name(),
+            ))?;
+        } else {
+            builder.add_mount(MountSpec {
+                source: MountSource::Tmpfs { max_size_bytes: Some(512 * 1024 * 1024) },
+                target: PathBuf::from("/tmp/browser-profile"),
+                access: MountAccess::ReadWrite,
+                optional: false,
+                origin: self.name().into(),
+            })?;
+        }
+        for path in self.font_dirs.iter().chain(&self.certificate_dirs) {
+            let target = path.clone();
+            builder.add_mount(MountSpec {
+                source: MountSource::HostBind { path: path.clone() },
+                target,
+                access: MountAccess::ReadOnly,
+                optional: true,
+                origin: self.name().into(),
+            })?;
+        }
+        Ok(())
+    }
 }
 impl ToolchainLayer {
     pub fn profile(profile: impl Into<String>) -> Self {
@@ -533,5 +595,16 @@ mod tests {
             .resolve(SandboxSpec::new("/bin/sh", "/"), "linux-ns")
             .unwrap();
         assert!(plan.env.contains_key("GUEST_ONLY"));
+    }
+
+    #[test]
+    fn browser_layer_adds_ephemeral_profile_and_shared_memory() {
+        let plan = SandboxComposer::new()
+            .with_layer(BaseOsLayer::default())
+            .with_layer(BrowserLayer::default())
+            .resolve(SandboxSpec::new("/bin/sh", "/"), "linux-ns")
+            .unwrap();
+        assert!(plan.mounts.iter().any(|mount| mount.target == Path::new("/dev/shm")));
+        assert!(plan.mounts.iter().any(|mount| mount.target == Path::new("/tmp/browser-profile")));
     }
 }

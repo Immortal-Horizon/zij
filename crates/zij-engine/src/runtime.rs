@@ -755,6 +755,27 @@ impl Runtime {
         Ok(self.project.clone())
     }
 
+    /// Resolve the browser's filesystem profile through the same composable
+    /// runner used by every other worker surface. Network access is deliberately
+    /// absent from this plan; the browser keeps the host network namespace.
+    pub fn browser_sandbox_plan(&self) -> Result<zij_sandbox::SandboxPlan, String> {
+        let program = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let spec = zij_sandbox::SandboxSpec {
+            mode: if self.sandbox_runner.backend_name() == "noop" {
+                zij_sandbox::SandboxMode::Off
+            } else {
+                zij_sandbox::SandboxMode::Enforce
+            },
+            program: program.into(),
+            args: Vec::new(),
+            workdir: self.cwd.clone(),
+            ..zij_sandbox::SandboxSpec::new(program, self.cwd.clone())
+        };
+        self.sandbox_runner
+            .plan_with_layer(spec, zij_sandbox::BrowserLayer::default())
+            .map_err(|error| error.to_string())
+    }
+
     /// Starts the daemon-owned observer for enabled extension lifecycle hooks.
     /// Hook calls use the session's ordinary permission and worker paths and
     /// never delay the event producer.

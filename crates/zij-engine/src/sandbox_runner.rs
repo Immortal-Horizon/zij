@@ -36,6 +36,17 @@ impl SandboxRunner {
         self.composer.resolve(spec, self.backend_name.clone())
     }
 
+    /// Resolve a tool-specific plan by adding a declarative layer to the
+    /// workspace's shared base composition. Built-in tools and extensions use
+    /// this same path; the backend remains unaware of the tool identity.
+    pub fn plan_with_layer(
+        &self,
+        spec: SandboxSpec,
+        layer: impl zij_sandbox::SandboxLayer + 'static,
+    ) -> Result<SandboxPlan, SandboxError> {
+        self.composer.clone().with_layer(layer).resolve(spec, self.backend_name.clone())
+    }
+
     pub fn capabilities(&self) -> Result<BackendCapabilities, SandboxError> {
         self.registry.get(&self.backend_name).map(|backend| backend.capabilities()).ok_or_else(
             || {
