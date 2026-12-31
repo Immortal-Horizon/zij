@@ -176,9 +176,12 @@ impl SandboxBackend for LinuxNsBackend {
                 command.stdout(Stdio::piped()).stderr(Stdio::piped());
             }
         }
-        command.spawn().map(SandboxedChild::new).map_err(|error| {
-            SandboxError::Spawn(format!("cannot start Linux synthetic-root worker: {error}"))
-        })
+        command
+            .spawn()
+            .map(|child| SandboxedChild::with_timeout(child, plan.limits.timeout))
+            .map_err(|error| {
+                SandboxError::Spawn(format!("cannot start Linux synthetic-root worker: {error}"))
+            })
     }
 }
 

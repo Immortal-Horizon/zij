@@ -31,7 +31,7 @@ impl SandboxBackend for NoopBackend {
         stdio.apply(&mut command);
         command
             .spawn()
-            .map(SandboxedChild::new)
+            .map(|child| SandboxedChild::with_timeout(child, plan.limits.timeout))
             .map_err(|error| SandboxError::Spawn(error.to_string()))
     }
 }
@@ -60,5 +60,28 @@ mod tests {
             warnings: vec![],
         };
         assert!(NoopBackend.validate(&plan).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn noop_enforces_process_timeout() {
+        let plan = SandboxPlan {
+            mode: SandboxMode::Off,
+            backend_name: "noop".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 1".into()],
+            workdir: std::env::current_dir().unwrap(),
+            mounts: vec![],
+            env: BTreeMap::new(),
+            limits: ResourceLimits {
+                timeout: Some(std::time::Duration::from_millis(20)),
+                ..Default::default()
+            },
+            path_mapper: PathMapper::identity(),
+            warnings: vec![],
+        };
+        let mut child = NoopBackend.spawn(&plan, StdioConfig::Inherit).unwrap();
+        let error = child.wait().expect_err("timeout should terminate the process");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 }

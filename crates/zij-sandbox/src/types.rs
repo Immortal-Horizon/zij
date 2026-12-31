@@ -229,25 +229,46 @@ impl StdioConfig {
 
 pub struct SandboxedChild {
     child: Child,
+    started_at: std::time::Instant,
+    timeout: Option<Duration>,
 }
 impl SandboxedChild {
     pub fn new(child: Child) -> Self {
-        Self { child }
+        Self { child, started_at: std::time::Instant::now(), timeout: None }
+    }
+    pub fn with_timeout(child: Child, timeout: Option<Duration>) -> Self {
+        Self { child, started_at: std::time::Instant::now(), timeout }
     }
     pub fn id(&self) -> u32 {
         self.child.id()
     }
     pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        if self.timeout_reached() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "sandbox process exceeded its configured timeout",
+            ));
+        }
         self.child.try_wait()
     }
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait()
+        loop {
+            if let Some(status) = self.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     pub fn kill(&mut self) -> std::io::Result<()> {
         self.child.kill()
     }
     pub fn into_inner(self) -> Child {
         self.child
+    }
+    fn timeout_reached(&self) -> bool {
+        self.timeout.is_some_and(|timeout| self.started_at.elapsed() >= timeout)
     }
 }
 
