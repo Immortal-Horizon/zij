@@ -44,7 +44,7 @@ mod windows_executor;
 #[cfg(windows)]
 pub use windows_executor::WindowsSandboxExecutor;
 #[cfg(target_os = "linux")]
-mod worker_executor;
+mod execution_service;
 #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
 pub use zij_sandbox_bsd::BsdWorkerRuntimeHost;
 #[cfg(target_os = "linux")]

@@ -458,7 +458,7 @@ pub async fn serve_user_helper() -> Result<(), String> {
 async fn credential_broker_session(mut stream: tokio::net::UnixStream) -> Result<(), String> {
     use tokio::io::AsyncReadExt;
     #[cfg(target_os = "linux")]
-    let executor = Arc::new(crate::worker_executor::LinuxSandboxExecutor::new());
+    let executor = Arc::new(crate::execution_service::LinuxSandboxExecutor::new());
 
     let request = zij_protocol::Request {
         protocol: zij_protocol::PROTOCOL_VERSION,
@@ -525,7 +525,7 @@ async fn credential_broker_session(mut stream: tokio::net::UnixStream) -> Result
                 } => {
                     #[cfg(target_os = "linux")]
                     {
-                        match crate::worker_executor::LinuxSandboxExecutor::validate_user_workspace(
+                        match crate::execution_service::LinuxSandboxExecutor::validate_user_workspace(
                             &workspace_root,
                         ) {
                             Ok(canonical) if canonical == workspace_root => executor

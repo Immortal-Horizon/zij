@@ -205,7 +205,7 @@ pub struct Runtime {
     pub sandbox_runner: Arc<crate::sandbox_runner::SandboxRunner>,
     /// The verified worker host also owns persistent sandboxed MCP services.
     #[cfg(target_os = "linux")]
-    mcp_executor: Arc<crate::worker_executor::LinuxSandboxExecutor>,
+    mcp_executor: Arc<crate::execution_service::LinuxSandboxExecutor>,
     /// Skills discovered for this workspace.
     ///
     /// Behind a mutex for the same reason as `mcp`: `/reload` replaces the whole
@@ -607,7 +607,7 @@ impl Runtime {
 
         #[cfg(target_os = "linux")]
         let sandbox_executor = Arc::new(
-            crate::worker_executor::LinuxSandboxExecutor::new()
+            crate::execution_service::LinuxSandboxExecutor::new()
                 .with_shell(shell.clone())
                 .with_sandbox_runner(Arc::clone(&sandbox_runner)),
         );
@@ -1705,7 +1705,7 @@ fn replace_mcp_server_tools(
 
 #[cfg(target_os = "linux")]
 struct McpTransportContext {
-    executor: Arc<crate::worker_executor::LinuxSandboxExecutor>,
+    executor: Arc<crate::execution_service::LinuxSandboxExecutor>,
     workspace: PathBuf,
     bootstrap_allowed: bool,
     oauth_config_dir: PathBuf,
@@ -1774,7 +1774,7 @@ mod remote_mcp_bootstrap_tests {
 
     fn context(bootstrap_allowed: bool, system_daemon: bool) -> McpTransportContext {
         McpTransportContext {
-            executor: Arc::new(crate::worker_executor::LinuxSandboxExecutor::new()),
+            executor: Arc::new(crate::execution_service::LinuxSandboxExecutor::new()),
             workspace: PathBuf::from("/workspace"),
             bootstrap_allowed,
             oauth_config_dir: PathBuf::new(),
