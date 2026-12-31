@@ -198,6 +198,11 @@ pub struct Runtime {
     /// the connections it drops must stay alive until then, because the tools
     /// they exposed still need them to run.
     pub mcp: Arc<Mutex<Arc<McpRegistry>>>,
+    /// Backend-neutral sandbox planner and launcher selected for this workspace.
+    /// All built-in worker surfaces use this object to resolve their effective
+    /// sandbox policy, even when a platform-specific worker protocol is still
+    /// responsible for the wire exchange.
+    pub sandbox_runner: Arc<crate::sandbox_runner::SandboxRunner>,
     /// The verified worker host also owns persistent sandboxed MCP services.
     #[cfg(target_os = "linux")]
     mcp_executor: Arc<crate::worker_executor::LinuxSandboxExecutor>,
@@ -490,14 +495,41 @@ impl Runtime {
         let system_allowed_tools = Arc::new(std::sync::RwLock::new(
             config_walk.effective_security_policy.allowed_tools.clone(),
         ));
-        // The Linux executor owns the verified container route. Other hosts
-        // keep the configuration parsed but must not advertise it.
-        #[cfg(not(target_os = "linux"))]
+
+        let sandbox_config =
+            zij_config::sandbox_config::SandboxConfig::from_config(&config_walk.tree)?;
+        let sandbox_mode = match sandbox_config.mode {
+            zij_config::sandbox_config::SandboxConfigMode::Enforce => {
+                zij_sandbox::SandboxMode::Enforce
+            }
+            zij_config::sandbox_config::SandboxConfigMode::Off => zij_sandbox::SandboxMode::Off,
+        };
+        let requested_backend = match sandbox_config.backend {
+            zij_config::sandbox_config::SandboxBackendChoice::Auto => None,
+            zij_config::sandbox_config::SandboxBackendChoice::LinuxNs => Some("linux-ns"),
+            zij_config::sandbox_config::SandboxBackendChoice::Noop => Some("noop"),
+        };
+        let mut composer = zij_sandbox::SandboxComposer::new()
+            .with_layer(zij_sandbox::BaseOsLayer::default())
+            .with_layer(zij_sandbox::WorkspaceLayer::new(
+                cwd.clone(),
+                zij_sandbox::MountAccess::ReadWrite,
+            ))
+            .with_layer(zij_sandbox::ScratchLayer::default());
+        for toolchain in &sandbox_config.toolchains {
+            composer = composer.with_layer(zij_sandbox::ToolchainLayer::profile(toolchain.clone()));
+        }
+        let sandbox_runner = Arc::new(
+            crate::sandbox_runner::SandboxRunner::new(sandbox_mode, requested_backend, composer)
+                .map_err(|error| error.to_string())?,
+        );
+        // Container execution is intentionally held while the composable
+        // sandbox backend is rolled out. It is not advertised as a built-in
+        // capability until it has a dedicated backend and policy model.
         tools.register(ToolEdit::Remove("sandbox"));
-        #[cfg(not(target_os = "linux"))]
         tracing::warn!(
             target: "zij::sandbox",
-            "container-backed sandbox tool is unavailable without the verified Linux runtime route"
+            "container-backed sandbox tool is disabled while the composable backend is active"
         );
 
         #[cfg(target_os = "linux")]
@@ -706,6 +738,7 @@ impl Runtime {
             manager,
             permissions,
             mcp,
+            sandbox_runner,
             #[cfg(target_os = "linux")]
             mcp_executor: sandbox_executor,
             skills,
@@ -1083,7 +1116,7 @@ impl Runtime {
         #[cfg(target_os = "linux")]
         {
             self.mcp_executor.reset_lsp_workers().await?;
-            self.mcp_executor.shutdown_containers().await
+            Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         {

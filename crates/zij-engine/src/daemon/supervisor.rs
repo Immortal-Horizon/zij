@@ -360,16 +360,6 @@ pub(super) async fn serve_owned(exit_on_stdin_close: bool) -> Result<(), String>
                 "stopped worker cgroups left by a previous daemon run"
             );
         }
-        let recovered =
-            crate::container_sandbox::recover_orphaned_containers(&zij_config::paths::home())
-                .await?;
-        if recovered > 0 {
-            tracing::warn!(
-                target: "zij::sandbox",
-                count = recovered,
-                "stopped containers left by a previous daemon run"
-            );
-        }
     }
     let state = Arc::new(super::user_host::UserHost::new()?);
 
@@ -571,10 +561,6 @@ pub(super) async fn serve_system() -> Result<(), String> {
             }
         };
         if created {
-            #[cfg(target_os = "linux")]
-            if let Err(error) = crate::container_sandbox::recover_orphaned_containers(&home).await {
-                tracing::warn!(target: "zij::sandbox", uid, %error, "container recovery failed for user");
-            }
             let scheduler_state = Arc::clone(&state);
             let scheduler_slots = Arc::clone(&global_slots);
             supervisor.spawn_scheduler(move |shutdown| {
@@ -633,10 +619,6 @@ pub(super) async fn serve_system() -> Result<(), String> {
                     }
                 };
                 if created {
-                    #[cfg(target_os = "linux")]
-                    if let Err(error) = crate::container_sandbox::recover_orphaned_containers(&home).await {
-                        tracing::warn!(target: "zij::sandbox", uid, %error, "container recovery failed for user");
-                    }
                     supervisor.spawn_scheduler({
                         let state = Arc::clone(&state);
                         let global_slots = Arc::clone(&global_slots);
