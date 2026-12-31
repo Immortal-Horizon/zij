@@ -16,10 +16,6 @@ zij = { package = "zij-sandbox-bsd", path = "../zij-sandbox-bsd", version = "2.0
 libc = "0.2"
 tempfile.workspace = true
 
-[[example]]
-name = "static_proxy"
-path = "static_proxy.rs"
-
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 neurust-worker.workspace = true
 tokio.workspace = true

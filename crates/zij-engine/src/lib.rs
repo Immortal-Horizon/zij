@@ -11,8 +11,6 @@ pub mod chatgpt_oauth;
 #[doc(hidden)]
 pub mod checkpoint_worker;
 mod checkpoints;
-#[cfg(target_os = "linux")]
-mod container_proxy;
 #[cfg(any(target_os = "linux", test))]
 mod container_sandbox;
 pub mod credential_broker;
@@ -63,8 +61,3 @@ pub use zij_sandbox_bsd::BsdWorkerRuntimeHost;
 pub use zij_sandbox_linux::LinuxWorkerRuntimeHost;
 #[cfg(windows)]
 pub use zij_sandbox_windows::WindowsWorkerRuntimeHost;
-/// Entry point used only by the daemon-owned container proxy mount.
-#[cfg(target_os = "linux")]
-pub async fn run_container_proxy_stdio() -> Result<i32, String> {
-    container_proxy::run_stdio().await
-}
