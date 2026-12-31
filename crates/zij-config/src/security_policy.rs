@@ -428,11 +428,7 @@ mod tests {
             policy
                 .validate_sandbox_selection(
                     SandboxCapability::Shell,
-                    SandboxSelection {
-                        mode: SandboxMode::Minimal,
-                        acknowledged: false,
-                        ..Default::default()
-                    },
+                    SandboxSelection { mode: SandboxMode::Minimal, acknowledged: false },
                 )
                 .is_err()
         );
@@ -440,11 +436,7 @@ mod tests {
             policy
                 .validate_sandbox_selection(
                     SandboxCapability::Shell,
-                    SandboxSelection {
-                        mode: SandboxMode::Minimal,
-                        acknowledged: true,
-                        ..Default::default()
-                    },
+                    SandboxSelection { mode: SandboxMode::Minimal, acknowledged: true },
                 )
                 .is_ok()
         );
@@ -452,11 +444,7 @@ mod tests {
             policy
                 .validate_sandbox_selection(
                     SandboxCapability::Browser,
-                    SandboxSelection {
-                        mode: SandboxMode::Minimal,
-                        acknowledged: true,
-                        ..Default::default()
-                    },
+                    SandboxSelection { mode: SandboxMode::Minimal, acknowledged: true },
                 )
                 .is_err()
         );
@@ -464,11 +452,7 @@ mod tests {
             policy
                 .validate_sandbox_selection(
                     SandboxCapability::Browser,
-                    SandboxSelection {
-                        mode: SandboxMode::Secure,
-                        acknowledged: false,
-                        ..Default::default()
-                    },
+                    SandboxSelection { mode: SandboxMode::Secure, acknowledged: false },
                 )
                 .is_ok()
         );

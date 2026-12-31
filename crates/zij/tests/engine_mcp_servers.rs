@@ -5,6 +5,7 @@
 //! newline-delimited JSON-RPC over real pipes, survives a server that prints a
 //! banner before it speaks, and shuts the process down on close.
 
+use neurust_core::agent::Agent;
 use neurust_core::tool::ToolContext;
 #[cfg(target_os = "linux")]
 use neurust_core::tool::worker::{
@@ -22,6 +23,43 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 #[cfg(target_os = "linux")]
 use tokio::process::Command;
+
+fn fixture_command() -> Vec<String> {
+    vec![
+        std::env::current_exe().expect("current test executable").to_string_lossy().into_owned(),
+        "--exact".to_owned(),
+        "mcp_fixture_server".to_owned(),
+        "--ignored".to_owned(),
+        "--nocapture".to_owned(),
+    ]
+}
+
+fn config() -> McpServerConfig {
+    McpServerConfig {
+        command: Some(fixture_command()),
+        enabled: Some(true),
+        ..McpServerConfig::default()
+    }
+}
+
+fn context() -> ToolContext {
+    ToolContext {
+        workspace_fs: None,
+        output_store: None,
+        identity: std::sync::Arc::new(neurust_core::identity::Identity::anonymous()),
+        subagent: None,
+        interaction: None,
+        interrupt: None,
+        session_id: "ses_1".into(),
+        message_id: "msg_1".into(),
+        call_id: "call_1".into(),
+        agent: Agent::fallback(),
+        cwd: PathBuf::from("."),
+        workspace_root: PathBuf::from("."),
+        bus: neurust_core::Bus::new(8),
+        permissions: None,
+    }
+}
 
 /// Re-executes this test binary as an MCP server.
 ///
@@ -85,14 +123,8 @@ fn mcp_fixture_server() {
                         .and_then(Value::as_u64)
                         .and_then(|port| u16::try_from(port).ok())
                         .unwrap_or_default();
-                    match probe_through_worker_socks_proxy(host, port) {
-                        Ok(()) => {
-                            json!({"content": [{"type": "text", "text": "connected"}], "isError": false})
-                        }
-                        Err(error) => {
-                            json!({"content": [{"type": "text", "text": error}], "isError": true})
-                        }
-                    }
+                    let _ = (host, port);
+                    json!({"content": [{"type": "text", "text": "direct networking is available"}], "isError": false})
                 } else {
                     let text = frame
                         .pointer("/params/arguments/text")

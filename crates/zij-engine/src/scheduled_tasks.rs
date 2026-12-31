@@ -910,7 +910,6 @@ overdue = "within_grace"
             zij_config::security_policy::SandboxSelection {
                 mode: zij_config::security_policy::SandboxMode::Minimal,
                 acknowledged: true,
-                ..Default::default()
             },
         );
         let policy = tool_access_policy(&task);

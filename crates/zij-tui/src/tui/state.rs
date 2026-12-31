@@ -12032,10 +12032,7 @@ fn parse_sandbox_mode_selection(
     if mode == crate::security_policy::SandboxMode::Secure && acknowledged {
         return Err("secure mode does not take an acknowledgement argument".into());
     }
-    Ok((
-        capability,
-        crate::security_policy::SandboxSelection { mode, acknowledged, ..Default::default() },
-    ))
+    Ok((capability, crate::security_policy::SandboxSelection { mode, acknowledged }))
 }
 
 fn session_policy_text(
