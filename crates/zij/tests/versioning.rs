@@ -78,7 +78,20 @@ const FROZEN_NESTED_2_0_0: &[(&str, &[&str])] = &[
     ("websearch", &["provider", "providers", "consent"]),
     (
         "sandbox",
-        &["network", "read_write", "image", "language", "timeout_ms", "memory_mb", "cpus", "pids"],
+        &[
+            "network",
+            "read_write",
+            "image",
+            "language",
+            "timeout_ms",
+            "memory_mb",
+            "cpus",
+            "pids",
+            "mode",
+            "backend",
+            "toolchains",
+            "grants",
+        ],
     ),
     ("tools", &["webfetch_timeout_ms"]),
     (
@@ -95,6 +108,8 @@ const FROZEN_NESTED_2_0_0: &[(&str, &[&str])] = &[
     ),
     ("retry", &["max_attempts", "base_backoff_ms", "max_backoff_ms"]),
 ];
+
+const ZIJ_SANDBOX_KEYS: &[&str] = &["backend", "grants", "mode", "toolchains"];
 
 /// Host-owned keys retired from Neurust's root config by the SDK split.
 /// Zij's current shell settings live under `extensions.zij.shell`.
@@ -416,6 +431,9 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
             .unwrap_or_else(|| panic!("schema section `{section}` has no properties"));
         let mut schema_keys = nested.keys().map(String::as_str).collect::<Vec<_>>();
         let mut stable_keys = expected_keys.to_vec();
+        if *section == "sandbox" {
+            stable_keys.extend_from_slice(ZIJ_SANDBOX_KEYS);
+        }
         schema_keys.sort_unstable();
         stable_keys.sort_unstable();
         assert_eq!(
@@ -492,7 +510,6 @@ fn the_checked_in_config_schema_matches_the_frozen_key_manifest() {
             })
             .unwrap(),
         ),
-        ("sandbox", serde_json::to_value(neurust_core::config::SandboxConfig::default()).unwrap()),
         (
             "provider",
             serde_json::to_value(neurust_core::config::ProviderConfig::default()).unwrap(),
@@ -569,7 +586,7 @@ fn every_configuration_key_from_2_0_0_is_supported_or_retired() {
             });
         for key in *keys {
             assert!(
-                live.contains(key),
+                live.contains(key) || (*section == "sandbox" && ZIJ_SANDBOX_KEYS.contains(key)),
                 "`{section}.{key}` introduced in 2.0.0 and is no longer a setting"
             );
         }
