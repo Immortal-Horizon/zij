@@ -550,7 +550,6 @@ impl Runtime {
             {
                 let executor = Arc::clone(&sandbox_executor);
                 let workspace = cwd.clone();
-                let system_ceiling = config_walk.effective_security_policy.clone();
                 let oauth_config_dir = identity.paths().config_dir.clone();
                 let oauth_backend = config_walk.credential_backend;
                 let system_daemon = credential_broker_required;
@@ -566,7 +565,6 @@ impl Runtime {
                                 executor: Arc::clone(&executor),
                                 workspace: workspace.clone(),
                                 bootstrap_allowed: false,
-                                system_ceiling: system_ceiling.clone(),
                                 oauth_config_dir: oauth_config_dir.clone(),
                                 oauth_backend,
                                 system_daemon,
@@ -1270,7 +1268,6 @@ impl Runtime {
         let reconnected = if !self.system_daemon {
             let executor = Arc::clone(&self.mcp_executor);
             let workspace = self.cwd.clone();
-            let system_ceiling = config_walk.effective_security_policy.clone();
             let oauth_config_dir = self.identity.paths().config_dir.clone();
             let oauth_backend = config_walk.credential_backend;
             let system_daemon = self.credential_broker_required;
@@ -1286,7 +1283,6 @@ impl Runtime {
                             executor: Arc::clone(&executor),
                             workspace: workspace.clone(),
                             bootstrap_allowed: true,
-                            system_ceiling: system_ceiling.clone(),
                             oauth_config_dir: oauth_config_dir.clone(),
                             oauth_backend,
                             system_daemon,
@@ -1439,7 +1435,6 @@ impl Runtime {
         let replacement = {
             let executor = Arc::clone(&self.mcp_executor);
             let workspace = self.cwd.clone();
-            let system_ceiling = config_walk.effective_security_policy.clone();
             let oauth_config_dir = self.identity.paths().config_dir.clone();
             let oauth_backend = config_walk.credential_backend;
             let system_daemon = self.credential_broker_required;
@@ -1455,7 +1450,6 @@ impl Runtime {
                             executor: Arc::clone(&executor),
                             workspace: workspace.clone(),
                             bootstrap_allowed: true,
-                            system_ceiling: system_ceiling.clone(),
                             oauth_config_dir: oauth_config_dir.clone(),
                             oauth_backend,
                             system_daemon,
@@ -1635,38 +1629,11 @@ fn replace_mcp_server_tools(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn mcp_bootstrap_policy(
-    destination: &neurust_core::tool::NetworkDestination,
-    system_ceiling: &zij_config::security_policy::SystemSecurityPolicy,
-) -> Result<neurust_core::permission::ToolAccessPolicy, String> {
-    let admitted_destinations =
-        system_ceiling.intersect_egress("mcp-bootstrap", std::slice::from_ref(destination));
-    if admitted_destinations.is_empty() {
-        return Err(format!(
-            "system egress policy denies remote MCP bootstrap to {}:{}",
-            destination.host, destination.port
-        ));
-    }
-    Ok(neurust_core::permission::ToolAccessPolicy {
-        egress: admitted_destinations
-            .into_iter()
-            .map(|destination| neurust_core::permission::EgressGrant {
-                tool: "mcp-bootstrap".to_owned(),
-                host: destination.host,
-                ports: vec![destination.port],
-            })
-            .collect(),
-        ..Default::default()
-    })
-}
-
 #[cfg(target_os = "linux")]
 struct McpTransportContext {
     executor: Arc<crate::worker_executor::LinuxSandboxExecutor>,
     workspace: PathBuf,
     bootstrap_allowed: bool,
-    system_ceiling: zij_config::security_policy::SystemSecurityPolicy,
     oauth_config_dir: PathBuf,
     oauth_backend: zij_config::credential_store::Backend,
     system_daemon: bool,
@@ -1683,7 +1650,6 @@ fn mcp_transport_factory(
         executor,
         workspace,
         bootstrap_allowed,
-        system_ceiling,
         oauth_config_dir,
         oauth_backend,
         system_daemon,
@@ -1711,16 +1677,10 @@ fn mcp_transport_factory(
         } else {
             None
         };
-        let destination = neurust_mcp::mcp::transport::http_destination(url)?;
-        let policy = mcp_bootstrap_policy(&destination, &system_ceiling)?;
         return Ok(Box::pin(async move {
-            let bootstrap =
-                crate::egress_broker::admit(&policy, "mcp-bootstrap", &destination).await?;
-            neurust_mcp::mcp::transport::transport_for_http_with_egress_and_authorization(
+            neurust_mcp::mcp::transport::transport_for_http_with_authorization(
                 &config,
                 timeout,
-                bootstrap.addresses,
-                Arc::new(ZijAgentMcpEgressAuthorizer),
                 authorization_provider,
             )?
             .await
@@ -1743,7 +1703,6 @@ mod remote_mcp_bootstrap_tests {
             executor: Arc::new(crate::worker_executor::LinuxSandboxExecutor::new()),
             workspace: PathBuf::from("/workspace"),
             bootstrap_allowed,
-            system_ceiling: zij_config::security_policy::SystemSecurityPolicy::default(),
             oauth_config_dir: PathBuf::new(),
             oauth_backend: zij_config::credential_store::Backend::Config,
             system_daemon,
@@ -1817,25 +1776,6 @@ fn unavailable_mcp_transport_factory(
 ) -> Result<neurust_mcp::mcp::transport::TransportFuture, String> {
     Err("MCP servers are unavailable because this platform has no verified MCP worker transport"
         .to_owned())
-}
-
-#[cfg(target_os = "linux")]
-struct ZijAgentMcpEgressAuthorizer;
-
-#[cfg(target_os = "linux")]
-impl neurust_mcp::mcp::transport::HttpEgressAuthorizer for ZijAgentMcpEgressAuthorizer {
-    fn authorize<'a>(
-        &'a self,
-        context: &'a neurust_mcp::mcp::transport::CallContext,
-        destination: &'a neurust_core::tool::NetworkDestination,
-    ) -> futures_util::future::BoxFuture<'a, Result<Vec<std::net::SocketAddr>, String>> {
-        Box::pin(async move {
-            let admitted =
-                crate::egress_broker::admit(&context.egress_policy, &context.tool, destination)
-                    .await?;
-            Ok(admitted.addresses)
-        })
-    }
 }
 
 struct SystemDaemonToolExecutor {
@@ -2769,45 +2709,5 @@ mod mcp_integration_fixture_tests {
         assert!(registry.tools().iter().any(|tool| tool.name() == "mcp__healthy__search"));
         registry.shutdown().await;
         fixture.abort();
-    }
-}
-
-#[cfg(test)]
-mod mcp_bootstrap_policy_tests {
-    use super::mcp_bootstrap_policy;
-
-    #[test]
-    fn remote_mcp_bootstrap_intersects_the_system_egress_ceiling() {
-        let destination = neurust_core::tool::NetworkDestination {
-            host: "mcp.example.test".to_owned(),
-            port: 443,
-        };
-        let ceiling = zij_config::security_policy::SystemSecurityPolicy::from_config(
-            &toml::from_str("[security.egress]\n").expect("valid TOML"),
-        )
-        .expect("valid empty egress ceiling");
-
-        let result = mcp_bootstrap_policy(&destination, &ceiling);
-
-        assert!(result.err().unwrap().contains("system egress policy denies"));
-    }
-
-    #[test]
-    fn remote_mcp_bootstrap_is_allowed_when_no_system_egress_ceiling_exists() {
-        let destination = neurust_core::tool::NetworkDestination {
-            host: "mcp.example.test".to_owned(),
-            port: 443,
-        };
-
-        let policy = mcp_bootstrap_policy(
-            &destination,
-            &zij_config::security_policy::SystemSecurityPolicy::default(),
-        )
-        .expect("missing ceiling does not narrow user policy");
-
-        assert_eq!(policy.egress.len(), 1);
-        assert_eq!(policy.egress[0].tool, "mcp-bootstrap");
-        assert_eq!(policy.egress[0].host, "mcp.example.test");
-        assert_eq!(policy.egress[0].ports, vec![443]);
     }
 }

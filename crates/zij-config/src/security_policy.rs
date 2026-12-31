@@ -1,7 +1,7 @@
 //! Administrator-owned ceilings that constrain user and workspace policy.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// A capability whose operating-system boundary can be selected independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -119,13 +119,6 @@ pub struct SandboxSelection {
     pub network_scope_acknowledged: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct EgressCeiling {
-    pub host: String,
-    pub ports: Vec<u16>,
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MinimumSandbox {
@@ -140,7 +133,6 @@ pub enum MinimumSandbox {
 #[serde(deny_unknown_fields)]
 pub struct SystemSecurityPolicy {
     pub allowed_tools: Option<Vec<String>>,
-    pub egress: Option<HashMap<String, Vec<EgressCeiling>>>,
     pub max_memory_bytes: Option<u64>,
     pub max_process_count: Option<u32>,
     #[serde(default)]
@@ -209,40 +201,8 @@ impl SystemSecurityPolicy {
             (Some(tools), None) | (None, Some(tools)) => Some(tools.clone()),
             (None, None) => None,
         };
-        let egress = match (&self.egress, &other.egress) {
-            (Some(left), Some(right)) => {
-                let mut intersection = HashMap::new();
-                for (tool, left_grants) in left {
-                    let Some(right_grants) = right.get(tool) else { continue };
-                    let mut grants = Vec::new();
-                    for left_grant in left_grants {
-                        for right_grant in right_grants {
-                            if !left_grant.host.eq_ignore_ascii_case(&right_grant.host) {
-                                continue;
-                            }
-                            let ports = left_grant
-                                .ports
-                                .iter()
-                                .copied()
-                                .filter(|port| right_grant.ports.contains(port))
-                                .collect::<Vec<_>>();
-                            if !ports.is_empty() {
-                                grants.push(EgressCeiling { host: left_grant.host.clone(), ports });
-                            }
-                        }
-                    }
-                    if !grants.is_empty() {
-                        intersection.insert(tool.clone(), grants);
-                    }
-                }
-                Some(intersection)
-            }
-            (Some(egress), None) | (None, Some(egress)) => Some(egress.clone()),
-            (None, None) => None,
-        };
         Self {
             allowed_tools,
-            egress,
             max_memory_bytes: min_option(self.max_memory_bytes, other.max_memory_bytes),
             max_process_count: min_option(self.max_process_count, other.max_process_count),
             minimum_sandbox: if self.minimum_sandbox == MinimumSandbox::Strong
@@ -274,35 +234,6 @@ impl SystemSecurityPolicy {
                 }
                 if !names.insert(name) {
                     return Err(format!("security.allowed_tools repeats tool `{name}`"));
-                }
-            }
-        }
-        if let Some(egress) = &self.egress {
-            for (tool, destinations) in egress {
-                if tool.trim().is_empty() || tool.chars().any(char::is_control) {
-                    return Err("security.egress contains an invalid tool name".into());
-                }
-                let mut unique = std::collections::HashSet::new();
-                for destination in destinations {
-                    let host = destination.host.trim();
-                    if host.is_empty() || host != destination.host || !valid_host(host) {
-                        return Err(format!(
-                            "security.egress for `{tool}` contains an invalid host"
-                        ));
-                    }
-                    if destination.ports.is_empty() || destination.ports.contains(&0) {
-                        return Err(format!(
-                            "security.egress for `{tool}` contains an invalid port list"
-                        ));
-                    }
-                    for port in &destination.ports {
-                        let key = (host.to_ascii_lowercase(), *port);
-                        if !unique.insert(key) {
-                            return Err(format!(
-                                "security.egress for `{tool}` repeats a host/port destination"
-                            ));
-                        }
-                    }
                 }
             }
         }
@@ -439,45 +370,10 @@ impl SystemSecurityPolicy {
     }
 
     #[must_use]
-    pub fn intersect_egress(
-        &self,
-        tool: &str,
-        requested: &[neurust_core::tool::NetworkDestination],
-    ) -> Vec<neurust_core::tool::NetworkDestination> {
-        let Some(ceiling) = &self.egress else {
-            return requested.to_vec();
-        };
-        let allowed = ceiling.get(tool);
-        requested
-            .iter()
-            .filter(|destination| {
-                allowed.is_some_and(|grants| {
-                    grants.iter().any(|grant| {
-                        grant.host.eq_ignore_ascii_case(&destination.host)
-                            && grant.ports.contains(&destination.port)
-                    })
-                })
-            })
-            .cloned()
-            .collect()
-    }
-
-    #[must_use]
     pub fn neurust_ceiling(&self) -> neurust_core::permission::SystemToolCeiling {
         neurust_core::permission::SystemToolCeiling {
             allowed_tools: self.allowed_tools.clone(),
-            egress: self.egress.as_ref().map(|by_tool| {
-                by_tool
-                    .iter()
-                    .flat_map(|(tool, grants)| {
-                        grants.iter().map(|grant| neurust_core::permission::EgressGrant {
-                            tool: tool.clone(),
-                            host: grant.host.clone(),
-                            ports: grant.ports.clone(),
-                        })
-                    })
-                    .collect()
-            }),
+            egress: None,
             max_memory_bytes: self.max_memory_bytes,
             max_process_count: self.max_process_count,
             require_strong_sandbox: self.minimum_sandbox == MinimumSandbox::Strong,
@@ -556,27 +452,12 @@ fn intersect_mode_ceilings(
     }
 }
 
-fn valid_host(host: &str) -> bool {
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return true;
-    }
-    host.len() <= 253
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         MinimumSandbox, NetworkScope, SandboxCapability, SandboxMode, SandboxSelection,
         SystemSecurityPolicy,
     };
-    use neurust_core::tool::NetworkDestination;
 
     fn config(source: &str) -> toml::Value {
         toml::from_str(source).expect("valid TOML test document")
@@ -593,32 +474,15 @@ mod tests {
     }
 
     #[test]
-    fn resource_and_egress_limits_intersect_with_requested_capabilities() {
+    fn resource_limits_and_strong_minimum_are_enforced() {
         let policy = SystemSecurityPolicy::from_config(&config(
-            "[security]\nmax_memory_bytes = 268435456\nmax_process_count = 4\nminimum_sandbox = 'strong'\n\n[[security.egress.webfetch]]\nhost = 'Docs.Example.com'\nports = [443]\n",
+            "[security]\nmax_memory_bytes = 268435456\nmax_process_count = 4\nminimum_sandbox = 'strong'\n",
         ))
         .unwrap();
         assert_eq!(policy.minimum_sandbox, MinimumSandbox::Strong);
         assert!(policy.neurust_ceiling().require_strong_sandbox);
         assert_eq!(policy.resource_limits(512 * 1024 * 1024, 8), (268435456, 4));
-        assert_eq!(
-            policy.intersect_egress(
-                "webfetch",
-                &[
-                    NetworkDestination { host: "docs.example.com".into(), port: 443 },
-                    NetworkDestination { host: "other.example.com".into(), port: 443 },
-                ]
-            ),
-            [NetworkDestination { host: "docs.example.com".into(), port: 443 }]
-        );
-        assert!(
-            policy
-                .intersect_egress(
-                    "shell",
-                    &[NetworkDestination { host: "docs.example.com".into(), port: 443 }]
-                )
-                .is_empty()
-        );
+        assert!(policy.neurust_ceiling().egress.is_none());
     }
 
     #[test]
@@ -633,22 +497,16 @@ mod tests {
             ))
             .is_err()
         );
-        assert!(
-            SystemSecurityPolicy::from_config(&config(
-                "[[security.egress.webfetch]]\nhost = 'https://example.com'\nports = [443]\n",
-            ))
-            .is_err()
-        );
     }
 
     #[test]
     fn user_extension_policy_intersects_instead_of_replacing_system_ceilings() {
         let system = SystemSecurityPolicy::from_config(&config(
-            "[security]\nallowed_tools = ['read', 'shell']\nmax_memory_bytes = 1073741824\nmax_process_count = 8\n\n[[security.egress.webfetch]]\nhost = 'docs.example.com'\nports = [80, 443]\n",
+            "[security]\nallowed_tools = ['read', 'shell']\nmax_memory_bytes = 1073741824\nmax_process_count = 8\n",
         ))
         .unwrap();
         let user = SystemSecurityPolicy::from_user_config(&config(
-            "[extensions.zij.security]\nallowed_tools = ['read']\nmax_memory_bytes = 536870912\nminimum_sandbox = 'strong'\n\n[[extensions.zij.security.egress.webfetch]]\nhost = 'DOCS.example.com'\nports = [443]\n",
+            "[extensions.zij.security]\nallowed_tools = ['read']\nmax_memory_bytes = 536870912\nminimum_sandbox = 'strong'\n",
         ))
         .unwrap();
 
@@ -658,16 +516,7 @@ mod tests {
         assert!(!effective.allows_tool("shell"));
         assert_eq!(effective.resource_limits(2_147_483_648, 16), (536_870_912, 8));
         assert_eq!(effective.minimum_sandbox, MinimumSandbox::Strong);
-        assert_eq!(
-            effective.intersect_egress(
-                "webfetch",
-                &[
-                    NetworkDestination { host: "docs.example.com".into(), port: 443 },
-                    NetworkDestination { host: "docs.example.com".into(), port: 80 },
-                ]
-            ),
-            [NetworkDestination { host: "docs.example.com".into(), port: 443 }]
-        );
+        assert!(effective.neurust_ceiling().egress.is_none());
     }
 
     #[test]
