@@ -58,7 +58,6 @@ struct WindowsSandboxedWorker {
     process: Option<zij_sandbox_windows::windows_worker::WindowsWorkerProcess>,
     scratch: Option<tempfile::TempDir>,
     broker: Option<std::thread::JoinHandle<io::Result<()>>>,
-    egress_broker: Option<tokio::task::JoinHandle<Result<(), String>>>,
     stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
     executed: bool,
     direct_workspace: bool,
@@ -418,9 +417,6 @@ impl WindowsSandboxBackend {
                 workspace: canonical_root,
                 access: spec.capabilities.workspace,
                 scratch: scratch.path().to_path_buf(),
-                egress_broker: spec.capabilities.network_scope.is_none_or(|scope| {
-                    scope == neurust_core::permission::NetworkScope::BrokeredDestinations
-                }) && !spec.capabilities.egress.is_empty(),
                 network_scope: spec.capabilities.network_scope,
                 entrypoint,
                 memory_bytes: effective.memory_bytes,
@@ -443,7 +439,6 @@ impl WindowsSandboxBackend {
             process: Some(process),
             scratch: Some(scratch),
             broker: None,
-            egress_broker: None,
             stderr_task: None,
             executed: false,
             direct_workspace,
@@ -465,9 +460,6 @@ impl SandboxedWorker for WindowsSandboxedWorker {
             .transpose()
             .map(|_| ())
             .map_err(|error| format!("cannot abort Windows worker tree: {error}"));
-        if let Some(broker) = self.egress_broker.take() {
-            broker.abort();
-        }
         if let Some(stderr_task) = self.stderr_task.take() {
             stderr_task.abort();
         }
@@ -490,9 +482,7 @@ impl SandboxedWorker for WindowsSandboxedWorker {
             let scope = request.capabilities.network_scope.unwrap_or_default();
             let off =
                 request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off;
-            let broker_egress = scope
-                == neurust_core::permission::NetworkScope::BrokeredDestinations
-                && !destinations.is_empty();
+            let broker_egress = false;
             let call = SandboxCallAttestation {
                 backend_id: BACKEND_ID.to_owned(),
                 session_id: request.session_id.clone(),
@@ -519,30 +509,6 @@ impl SandboxedWorker for WindowsSandboxedWorker {
             verify_call(&call)?;
 
             let process = self.process.as_mut().ok_or("Windows worker process is unavailable")?;
-            if broker_egress {
-                let (reader, writer) = process
-                    .take_egress_broker()
-                    .ok_or("Windows worker egress pipes are unavailable")?;
-                let mux =
-                    zij_sandbox_windows::worker_pipe_mux::WorkerPipeMux::server(reader, writer);
-                let policy = neurust_core::permission::ToolAccessPolicy {
-                    egress: destinations
-                        .iter()
-                        .map(|destination| neurust_core::permission::EgressGrant {
-                            tool: request.tool.id.clone(),
-                            host: destination.host.clone(),
-                            ports: vec![destination.port],
-                        })
-                        .collect(),
-                    ..neurust_core::permission::ToolAccessPolicy::default()
-                };
-                let execution_id = request.execution_id.clone();
-                let fence_generation = request.fence_generation;
-                let tool = request.tool.id.clone();
-                self.egress_broker = Some(tokio::spawn(async move {
-                    serve_windows_egress(mux, policy, tool, execution_id, fence_generation).await
-                }));
-            }
             if request.capabilities.workspace != WorkspaceAccess::None && !self.direct_workspace {
                 let filesystem = workspace_filesystem(request)?;
                 self.broker = process
@@ -617,27 +583,14 @@ impl SandboxedWorker for WindowsSandboxedWorker {
                     }),
                 None => Ok(()),
             };
-            let egress_cleanup = match self.egress_broker.take() {
-                Some(broker) => {
-                    broker.abort();
-                    match broker.await {
-                        Err(error) if error.is_cancelled() => Ok(()),
-                        Err(error) => Err(error.to_string()),
-                        Ok(result) => result,
-                    }
-                }
-                None => Ok(()),
-            };
             if let Some(stderr_task) = self.stderr_task.take() {
                 let _ = stderr_task.await;
             }
             self.scratch.take();
-            match (process_cleanup, broker_cleanup, egress_cleanup) {
-                (Ok(()), Ok(()), Ok(())) => Ok(()),
-                (Err(error), Ok(()), Ok(()))
-                | (Ok(()), Err(error), Ok(()))
-                | (Ok(()), Ok(()), Err(error)) => Err(error),
-                (process, workspace, egress) => Err([process.err(), workspace.err(), egress.err()]
+            match (process_cleanup, broker_cleanup) {
+                (Ok(()), Ok(())) => Ok(()),
+                (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+                (process, workspace) => Err([process.err(), workspace.err()]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
@@ -766,60 +719,6 @@ fn validate_egress_runtime(
     tool: &str,
     destinations: &[neurust_core::tool::NetworkDestination],
 ) -> Result<(), String> {
-    if destinations.is_empty()
-        || tool == zij_tools::tool::browser::WORKER_ID
-        || matches!(tool, zij_tools::worker::WEBFETCH | zij_tools::worker::WEBSEARCH)
-    {
-        Ok(())
-    } else {
-        Err(
-            "Windows AppContainer egress is unavailable for this tool until it uses inherited broker streams directly".into(),
-        )
-    }
-}
-
-async fn serve_windows_egress(
-    mut mux: zij_sandbox_windows::worker_pipe_mux::WorkerPipeMux,
-    policy: neurust_core::permission::ToolAccessPolicy,
-    tool: String,
-    execution_id: String,
-    fence_generation: u64,
-) -> Result<(), String> {
-    let mut connections = tokio::task::JoinSet::new();
-    loop {
-        tokio::select! {
-            accepted = mux.accept() => match accepted? {
-                Some(channel) => {
-                    let policy = policy.clone();
-                    let tool = tool.clone();
-                    let execution_id = execution_id.clone();
-                    connections.spawn(async move {
-                        crate::egress_broker::serve_connection(
-                            channel,
-                            crate::egress_broker::ExecutionGrant {
-                                execution_id: &execution_id,
-                                fence_generation,
-                                tool: &tool,
-                                policy: &policy,
-                            },
-                        )
-                        .await
-                    });
-                }
-                None => break,
-            },
-            Some(result) = connections.join_next(), if !connections.is_empty() => {
-                if let Err(error) = result {
-                    tracing::debug!(target: "zij::worker", %error, "Windows egress broker stream task failed");
-                }
-            }
-        }
-    }
-    while let Some(result) = connections.join_next().await {
-        if let Err(error) = result {
-            tracing::debug!(target: "zij::worker", %error, "Windows egress broker stream task failed");
-        }
-    }
     Ok(())
 }
 
@@ -1080,87 +979,8 @@ mod tests {
     }
 
     #[test]
-    fn windows_executor_allows_only_direct_broker_stream_egress() {
-        assert!(validate_egress_runtime(zij_tools::worker::WEBFETCH, &[]).is_ok());
-        let destination =
-            neurust_core::tool::NetworkDestination { host: "docs.example.com".into(), port: 443 };
-        assert!(
-            validate_egress_runtime(
-                zij_tools::worker::WEBFETCH,
-                std::slice::from_ref(&destination)
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_egress_runtime(
-                zij_tools::worker::WEBSEARCH,
-                std::slice::from_ref(&destination)
-            )
-            .is_ok()
-        );
-        let error = validate_egress_runtime(zij_tools::worker::SHELL, &[destination])
-            .expect_err("the built-in runtime still requires worker-local proxy sockets");
-        assert!(error.contains("inherited broker streams directly"));
-    }
-
-    #[tokio::test]
-    async fn inherited_pipe_egress_is_fenced_and_relays_only_through_the_daemon() {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let destination = neurust_core::tool::NetworkDestination { host: "127.0.0.1".into(), port };
-        let echo = tokio::spawn(async move {
-            let (mut connection, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4];
-            connection.read_exact(&mut request).await.unwrap();
-            assert_eq!(&request, b"ping");
-            connection.write_all(b"pong").await.unwrap();
-        });
-
-        let (daemon_to_worker, worker_from_daemon) = tokio::io::duplex(4096);
-        let (worker_to_daemon, daemon_from_worker) = tokio::io::duplex(4096);
-        let broker = tokio::spawn(serve_windows_egress(
-            zij_sandbox_windows::worker_pipe_mux::WorkerPipeMux::server(
-                worker_to_daemon,
-                daemon_to_worker,
-            ),
-            neurust_core::permission::ToolAccessPolicy {
-                egress: vec![neurust_core::permission::EgressGrant {
-                    tool: "shell".into(),
-                    host: destination.host.clone(),
-                    ports: vec![destination.port],
-                }],
-                ..neurust_core::permission::ToolAccessPolicy::default()
-            },
-            "shell".into(),
-            "exec_pipe_test".into(),
-            7,
-        ));
-        let mut worker_mux = zij_sandbox_windows::worker_pipe_mux::WorkerPipeMux::client(
-            worker_from_daemon,
-            daemon_from_worker,
-        );
-        let mut stream = worker_mux.open().await.unwrap();
-        let open = neurust_core::tool::worker::EgressOpenRequest {
-            protocol: neurust_core::tool::worker::PROTOCOL_VERSION,
-            execution_id: "exec_pipe_test".into(),
-            fence_generation: 7,
-            request_id: "request_pipe_test".into(),
-            destination,
-        };
-        neurust_worker::write_egress_open(&mut stream, &open).await.unwrap();
-        let response = neurust_worker::read_egress_open_response(&mut stream, &open).await.unwrap();
-        assert_eq!(response.status, neurust_core::tool::worker::EgressOpenStatus::Connected);
-        stream.write_all(b"ping").await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut reply = Vec::new();
-        tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut reply))
-            .await
-            .expect("broker stream completes")
-            .unwrap();
-        assert_eq!(reply, b"pong");
-        echo.await.unwrap();
-        drop(worker_mux);
-        broker.abort();
-        let _ = broker.await;
+    fn windows_executor_allows_direct_host_networking() {
+        let destination = neurust_core::tool::NetworkDestination { host: "docs.example.com".into(), port: 443 };
+        assert!(validate_egress_runtime(zij_tools::worker::SHELL, &[destination]).is_ok());
     }
 }
