@@ -453,7 +453,7 @@ impl Runtime {
 
         let consent =
             Arc::new(ConsentGate::new(Some(storage.state().clone()), config.websearch.consent));
-        // Built from the configuration, so `websearch`, `sandbox`, `shell`,
+        // Built from the configuration, so `websearch`, `shell`,
         // `tools` and `formatter` are the user's settings rather than the
         // defaults. The terminal interface used to build the default set and
         // ignore all five.

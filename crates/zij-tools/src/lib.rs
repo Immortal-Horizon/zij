@@ -1,7 +1,7 @@
 //! Zij Agent's product tool set and sandbox worker runtime.
 //!
-//! This crate owns workspace and shell tools, web fetch/search, container
-//! requests, and the worker protocols and broker transports used by Zij Agent's
+//! This crate owns workspace and shell tools, web fetch/search, and the worker
+//! protocols and transports used by Zij Agent's
 //! sandbox backends. The implementations depend on Neurust's host-neutral tool
 //! and worker contracts; Neurust does not depend on this crate.
 //!
