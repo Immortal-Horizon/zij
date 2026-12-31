@@ -2517,10 +2517,7 @@ fn draw_permission(
     let sandbox = permission_boundary_metadata(ask)
         .and_then(|metadata| metadata.get("sandbox_mode"))
         .and_then(serde_json::Value::as_str);
-    let network = permission_boundary_metadata(ask)
-        .and_then(|metadata| metadata.get("network_scope"))
-        .and_then(serde_json::Value::as_str);
-    let policy_line = permission_policy_line(ask, capability.as_deref(), sandbox, network);
+    let policy_line = permission_policy_line(ask, capability.as_deref(), sandbox);
     let popup = sized_popup(area, if ask.message.is_some() { 14 } else { 11 }, 8, 30);
     let height = popup.height;
 
@@ -2563,7 +2560,6 @@ fn permission_policy_line(
     ask: &crate::tui::state::Ask,
     capability: Option<&str>,
     metadata_sandbox: Option<&str>,
-    metadata_network: Option<&str>,
 ) -> String {
     let Some(capability) = capability else {
         return "  policy:    use /policy for the full session boundary".to_string();
@@ -2585,16 +2581,10 @@ fn permission_policy_line(
     let sandbox = metadata_sandbox
         .map(str::to_owned)
         .or_else(|| selection.map(|item| item.mode.as_key().to_owned()));
-    let network = metadata_network.map(str::to_owned).or_else(|| {
-        selection.and_then(|item| item.network_scope).map(|scope| scope.as_key().to_owned())
-    });
-    let has_boundary = sandbox.is_some() || network.is_some();
+    let has_boundary = sandbox.is_some();
     let mut line = format!("  policy:    {capability}");
     if let Some(sandbox) = &sandbox {
         line.push_str(&format!(" · sandbox {sandbox}"));
-    }
-    if let Some(network) = &network {
-        line.push_str(&format!(" · network {network}"));
     }
     let destinations = permission_metadata_destinations(ask).or_else(|| {
         if capability != "shell" {
@@ -2836,8 +2826,7 @@ pub fn palette_entries() -> Vec<(&'static str, &'static str)> {
         ),
         ("/shell-egress", "view or set this session's interactive shell host:port allowlist"),
         ("/sandbox-mode", "view or set this session's sandbox mode per capability"),
-        ("/policy", "show the session capability, network, and daemon policy summary"),
-        ("/browser-network-mode", "set this session's browser network scope"),
+        ("/policy", "show the session capability and daemon policy summary"),
         ("/rename", "rename this session"),
         ("/pin", "pin or unpin this session in the session list"),
         ("/fork", "copy this session and switch to the copy"),
@@ -3417,7 +3406,7 @@ mod permission_policy_tests {
             }),
         };
         assert_eq!(
-            permission_policy_line(&ask, Some("shell"), None, None),
+            permission_policy_line(&ask, Some("shell"), None),
             "  policy:    shell · sandbox minimal · egress example.test:443"
         );
     }
@@ -3434,20 +3423,14 @@ mod permission_policy_tests {
                 "schema": neurust_core::permission::PERMISSION_REQUEST_METADATA_SCHEMA,
                 "capability": "shell",
                 "sandbox_mode": "secure",
-                "network_scope": "brokered_destinations",
                 "session_egress_allowlist": [{"host": "example.test", "port": 443}],
                 "policy_generation": 7
             })),
             policy: None,
         };
         assert_eq!(
-            permission_policy_line(
-                &ask,
-                Some("shell"),
-                Some("secure"),
-                Some("brokered_destinations")
-            ),
-            "  policy:    shell · sandbox secure · network brokered_destinations · egress example.test:443"
+            permission_policy_line(&ask, Some("shell"), Some("secure")),
+            "  policy:    shell · sandbox secure · egress example.test:443"
         );
     }
 
@@ -3462,7 +3445,6 @@ mod permission_policy_tests {
             metadata: Some(serde_json::json!({
                 "capability": "browser",
                 "sandbox_mode": "off",
-                "network_scope": "unrestricted"
             })),
             policy: None,
         };

@@ -6869,30 +6869,18 @@ impl App {
                                     } else {
                                         ""
                                     };
-                                    let network_scope = selected
-                                        .and_then(|selection| selection.network_scope)
-                                        .unwrap_or_default();
-                                    let network_ack = if selected
-                                        .is_some_and(|item| item.network_scope_acknowledged)
-                                    {
-                                        " (acknowledged)"
-                                    } else {
-                                        ""
-                                    };
                                     format!(
-                                        "{}={}{} network={}{}",
+                                        "{}={}{}",
                                         capability.as_key(),
                                         mode.as_key(),
-                                        ack,
-                                        network_scope.as_key(),
-                                        network_ack
+                                        ack
                                     )
                                 })
                                 .collect::<Vec<_>>()
                                 .join(", ");
                             self.push_row(Row::Notice {
                                 text: format!(
-                                    "session capability modes: {rendered}. Set isolation with /sandbox-mode <capability> <secure|minimal|off> [acknowledge]; set browser networking with /browser-network-mode <brokered_destinations|direct_public|private_only|unrestricted> [acknowledge]. Selections are checked against administrator policy and backend controls."
+                                    "session capability modes: {rendered}. Set isolation with /sandbox-mode <capability> <secure|minimal|off> [acknowledge]. Network access is provided directly by the selected backend and host firewall."
                                 ),
                             });
                         }
@@ -6904,15 +6892,6 @@ impl App {
                             let current = tokio.block_on(runtime.workspace_client().attach_session(session_id.clone()).sandbox_modes());
                             match current {
                                 Ok(mut modes) => {
-                                    let selection = modes
-                                        .get(&capability)
-                                        .map(|current| crate::security_policy::SandboxSelection {
-                                            network_scope: current.network_scope,
-                                            network_scope_acknowledged: current
-                                                .network_scope_acknowledged,
-                                            ..selection
-                                        })
-                                        .unwrap_or(selection);
                                     modes.insert(capability, selection);
                                     match tokio.block_on(runtime.workspace_client().attach_session(session_id.clone()).set_sandbox_modes(modes)) {
                                         Ok(()) => self.push_row(Row::Notice {
@@ -6936,43 +6915,6 @@ impl App {
                         }
                         Err(error) => self.push_row(Row::Notice { text: error }),
                     }
-                }
-            }
-            "/browser-network-mode" => {
-                let Some(session_id) = self.session_id.clone() else {
-                    self.push_row(Row::Notice { text: "open a session first".into() });
-                    return;
-                };
-                match parse_browser_network_scope(argument) {
-                    Ok((scope, acknowledged)) => {
-                        match tokio.block_on(runtime.workspace_client().attach_session(session_id.clone()).sandbox_modes()) {
-                            Ok(mut modes) => {
-                                let capability = crate::security_policy::SandboxCapability::Browser;
-                                let mut selection =
-                                    modes.get(&capability).copied().unwrap_or_default();
-                                selection.network_scope = Some(scope);
-                                selection.network_scope_acknowledged = acknowledged;
-                                modes.insert(capability, selection);
-                                match tokio.block_on(runtime.workspace_client().attach_session(session_id.clone()).set_sandbox_modes(modes)) {
-                                    Ok(()) => self.push_row(Row::Notice {
-                                        text: format!(
-                                            "saved browser network scope {}{}. {}",
-                                            scope.as_key(),
-                                            if acknowledged {
-                                                " with explicit acknowledgement"
-                                            } else {
-                                                ""
-                                            },
-                                            browser_network_scope_notice(scope),
-                                        ),
-                                    }),
-                                    Err(error) => self.push_row(Row::Notice { text: error }),
-                                }
-                            }
-                            Err(error) => self.push_row(Row::Notice { text: error }),
-                        }
-                    }
-                    Err(error) => self.push_row(Row::Notice { text: error }),
                 }
             }
             "/settings" => {
@@ -12119,12 +12061,6 @@ fn session_policy_text(
         if selection.acknowledged {
             detail.push_str(" (acknowledged)");
         }
-        if let Some(scope) = selection.network_scope {
-            detail.push_str(&format!(" · network {}", scope.as_key()));
-            if selection.network_scope_acknowledged {
-                detail.push_str(" (acknowledged)");
-            }
-        }
         lines.push(detail);
     }
     let destinations = egress
@@ -12142,8 +12078,7 @@ fn session_policy_text(
         if destinations.is_empty() { "none".to_string() } else { destinations.join(", ") }
     ));
     lines.push("  daemon: reachable (policy read through authenticated IPC)".to_string());
-    lines
-        .push("  use /sandbox-mode, /browser-network-mode, or /session-egress to edit".to_string());
+    lines.push("  use /sandbox-mode or /session-egress to edit".to_string());
     lines.join("\n")
 }
 
@@ -12184,72 +12119,6 @@ fn sandbox_mode_notice(
             "Minimal mode permits only backend-reviewed missing controls for {}; unsupported profiles still fail closed.",
             capability.as_key()
         ),
-    }
-}
-
-fn parse_browser_network_scope(
-    value: &str,
-) -> Result<(crate::security_policy::NetworkScope, bool), String> {
-    use crate::security_policy::NetworkScope;
-
-    let fields = value.split_whitespace().collect::<Vec<_>>();
-    if !(1..=2).contains(&fields.len()) {
-        return Err("usage: /browser-network-mode <brokered_destinations|direct_public|private_only|unrestricted> [acknowledge]".into());
-    }
-    let scope = match fields[0] {
-        "brokered_destinations" => NetworkScope::BrokeredDestinations,
-        "direct_public" => NetworkScope::DirectPublic,
-        "private_only" => NetworkScope::PrivateOnly,
-        "unrestricted" => NetworkScope::Unrestricted,
-        _ => return Err(format!("unknown browser network scope {:?}", fields[0])),
-    };
-    let acknowledged = fields.get(1).copied() == Some("acknowledge");
-    if fields.len() == 2 && !acknowledged {
-        return Err("the second argument must be the word `acknowledge`".into());
-    }
-    if scope == NetworkScope::Unrestricted && !acknowledged {
-        return Err("unrestricted browser networking requires explicit acknowledgement. Append `acknowledge` to opt in.".into());
-    }
-    if scope != NetworkScope::Unrestricted && acknowledged {
-        return Err("only unrestricted browser networking takes an acknowledgement argument".into());
-    }
-    Ok((scope, acknowledged))
-}
-
-fn browser_network_scope_notice(scope: crate::security_policy::NetworkScope) -> String {
-    use crate::security_policy::NetworkScope;
-
-    match scope {
-        NetworkScope::BrokeredDestinations => {
-            "browser requests use daemon-approved destination grants.".into()
-        }
-        NetworkScope::DirectPublic => {
-            if cfg!(target_os = "linux") {
-                "Bubblewrap shares the host network; the browser filters public addresses in-process. This filter can be bypassed if the worker is compromised and requires acknowledged Minimal browser mode.".into()
-            } else if cfg!(windows) {
-                "browser connects directly and permits public destinations under the selected platform network boundary.".into()
-            } else {
-                "no verified browser backend is available for direct networking on this platform; calls fail closed.".into()
-            }
-        }
-        NetworkScope::PrivateOnly => {
-            if cfg!(target_os = "linux") {
-                "Bubblewrap shares the host network; the browser filters for private/local addresses in-process. This filter can be bypassed if the worker is compromised and requires acknowledged Minimal browser mode.".into()
-            } else if cfg!(windows) {
-                "browser connects directly to private-network destinations; Windows AppContainer loopback is currently blocked, so localhost targets fail.".into()
-            } else {
-                "no verified browser backend is available for direct networking on this platform; calls fail closed.".into()
-            }
-        }
-        NetworkScope::Unrestricted => {
-            if cfg!(target_os = "linux") {
-                "the browser can use any network destination available to the host; Bubblewrap does not isolate its network namespace. This scope requires explicit network acknowledgement.".into()
-            } else if cfg!(windows) {
-                "browser networking is unrestricted within the selected sandbox; the browser may reach any network destination available to that sandbox.".into()
-            } else {
-                "no verified browser backend is available for direct networking on this platform; calls fail closed.".into()
-            }
-        }
     }
 }
 
@@ -12378,11 +12247,8 @@ mod task_dashboard_tests {
 
 #[cfg(test)]
 mod sandbox_mode_command_tests {
-    use super::{
-        browser_network_scope_notice, parse_browser_network_scope, parse_sandbox_mode_selection,
-        sandbox_mode_notice,
-    };
-    use crate::security_policy::{NetworkScope, SandboxCapability, SandboxMode};
+    use super::{parse_sandbox_mode_selection, sandbox_mode_notice};
+    use crate::security_policy::{SandboxCapability, SandboxMode};
 
     #[test]
     fn weaker_session_modes_need_the_explicit_acknowledgement_word() {
@@ -12402,39 +12268,6 @@ mod sandbox_mode_command_tests {
         assert_eq!(selection.mode, SandboxMode::Secure);
         assert!(!selection.acknowledged);
         assert!(parse_sandbox_mode_selection("shell secure acknowledge").is_err());
-    }
-
-    #[test]
-    fn browser_network_scope_requires_ack_only_for_unrestricted() {
-        assert_eq!(
-            parse_browser_network_scope("brokered_destinations").unwrap(),
-            (NetworkScope::BrokeredDestinations, false)
-        );
-        assert_eq!(
-            parse_browser_network_scope("direct_public").unwrap(),
-            (NetworkScope::DirectPublic, false)
-        );
-        assert_eq!(
-            parse_browser_network_scope("private_only").unwrap(),
-            (NetworkScope::PrivateOnly, false)
-        );
-        assert_eq!(
-            parse_browser_network_scope("unrestricted acknowledge").unwrap(),
-            (NetworkScope::Unrestricted, true)
-        );
-        assert!(parse_browser_network_scope("unrestricted").is_err());
-        assert!(parse_browser_network_scope("private_only acknowledge").is_err());
-        assert!(parse_browser_network_scope("unknown").is_err());
-    }
-
-    #[test]
-    fn linux_direct_scope_notice_discloses_shared_network_and_worker_bypass() {
-        if cfg!(target_os = "linux") {
-            let notice = browser_network_scope_notice(NetworkScope::DirectPublic);
-            assert!(notice.contains("shares the host network"));
-            assert!(notice.contains("compromised"));
-            assert!(notice.contains("Minimal"));
-        }
     }
 
     #[test]

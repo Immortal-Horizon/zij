@@ -283,10 +283,8 @@ pub(super) async fn session_sandbox_modes_in_daemon(
                     neurust_core::permission::SandboxSelection {
                         mode: selection.mode.to_neurust(),
                         acknowledged: selection.acknowledged,
-                        network_scope: selection
-                            .network_scope
-                            .map(zij_config::security_policy::NetworkScope::to_neurust),
-                        network_scope_acknowledged: selection.network_scope_acknowledged,
+                        network_scope: None,
+                        network_scope_acknowledged: false,
                     },
                 )
             })
@@ -326,21 +324,6 @@ pub(super) async fn session_sandbox_modes_in_daemon(
                         }
                     },
                     acknowledged: selection.acknowledged,
-                    network_scope: selection.network_scope.map(|scope| match scope {
-                        neurust_core::permission::NetworkScope::BrokeredDestinations => {
-                            zij_config::security_policy::NetworkScope::BrokeredDestinations
-                        }
-                        neurust_core::permission::NetworkScope::DirectPublic => {
-                            zij_config::security_policy::NetworkScope::DirectPublic
-                        }
-                        neurust_core::permission::NetworkScope::PrivateOnly => {
-                            zij_config::security_policy::NetworkScope::PrivateOnly
-                        }
-                        neurust_core::permission::NetworkScope::Unrestricted => {
-                            zij_config::security_policy::NetworkScope::Unrestricted
-                        }
-                    }),
-                    network_scope_acknowledged: selection.network_scope_acknowledged,
                 },
             ))
         })

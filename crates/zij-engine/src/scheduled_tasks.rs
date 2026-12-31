@@ -625,10 +625,8 @@ pub fn tool_access_policy(task: &TaskDefinition) -> neurust_core::permission::To
                     neurust_core::permission::SandboxSelection {
                         mode: selection.mode.to_neurust(),
                         acknowledged: selection.acknowledged,
-                        network_scope: selection
-                            .network_scope
-                            .map(zij_config::security_policy::NetworkScope::to_neurust),
-                        network_scope_acknowledged: selection.network_scope_acknowledged,
+                        network_scope: None,
+                        network_scope_acknowledged: false,
                     },
                 )
             })

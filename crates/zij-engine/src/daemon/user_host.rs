@@ -581,10 +581,12 @@ impl UserHost {
         candidate: &crate::scheduled_tasks::TaskFile,
     ) -> Result<(), String> {
         for task in candidate.tasks.iter().filter(|task| task.enabled) {
-            if task.policy.sandbox_modes.values().all(|selection| {
-                selection.mode == zij_config::security_policy::SandboxMode::Secure
-                    && selection.network_scope.is_none()
-            }) {
+            if task
+                .policy
+                .sandbox_modes
+                .values()
+                .all(|selection| selection.mode == zij_config::security_policy::SandboxMode::Secure)
+            {
                 continue;
             }
             let workspace = canonical_workspace_path(&task.workspace)?;
