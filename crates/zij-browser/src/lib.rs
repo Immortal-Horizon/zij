@@ -11,7 +11,7 @@ use url::Url;
 mod servo_engine;
 
 #[cfg(feature = "servo-engine")]
-pub use servo_engine::{DirectResourceBroker, retrieve_with_servo};
+pub use servo_engine::{DirectResourceClient, retrieve_with_servo};
 
 pub const MAX_URL_BYTES: usize = 8 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -66,7 +66,7 @@ pub struct ResourceRequest {
 }
 
 impl ResourceRequest {
-    /// Validate before broker admission. Servo and raw requests share these
+    /// Validate before request validation. Servo and raw requests share these
     /// transport bounds; the Servo adapter separately limits browser-generated
     /// requests to GET/HEAD because its embedder API does not expose bodies.
     pub fn validate(&self) -> Result<Url, String> {
@@ -105,17 +105,17 @@ pub struct ResourceResponse {
 impl ResourceResponse {
     pub fn validate(&self, method: &str) -> Result<(), String> {
         if !(100..=599).contains(&self.status) {
-            return Err("broker returned an invalid HTTP status".into());
+            return Err("client returned an invalid HTTP status".into());
         }
         validate_method(method)?;
         if method == "HEAD" && !self.body.is_empty() {
-            return Err("broker returned a body for a HEAD request".into());
+            return Err("client returned a body for a HEAD request".into());
         }
         if self.body.len() > MAX_RESPONSE_BYTES {
-            return Err(format!("broker response exceeds {MAX_RESPONSE_BYTES} bytes"));
+            return Err(format!("HTTP response exceeds {MAX_RESPONSE_BYTES} bytes"));
         }
         if self.headers.len() > 128 {
-            return Err("broker response contains too many headers".into());
+            return Err("HTTP response contains too many headers".into());
         }
         for (name, value) in &self.headers {
             if name.is_empty()
@@ -124,7 +124,7 @@ impl ResourceResponse {
                 || name.bytes().any(|byte| !is_header_name_byte(byte))
                 || value.bytes().any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
             {
-                return Err("broker response contains an invalid HTTP header".into());
+                return Err("HTTP response contains an invalid HTTP header".into());
             }
         }
         Ok(())
@@ -166,21 +166,21 @@ impl PageSnapshot {
 }
 
 /// Synchronous because Servo's resource interception callback is synchronous.
-/// Implementations connect to the daemon's execution-fenced broker; they do
+/// Implementations connect to the host HTTP client; they do
 /// not resolve hosts or create sockets themselves.
-pub trait ResourceBroker {
+pub trait ResourceClient {
     fn fetch(&mut self, request: ResourceRequest) -> Result<ResourceResponse, String>;
 }
 
 /// Send one raw request without starting Servo. Use this for caller-selected
-/// methods and bodies; the selected broker remains responsible for egress.
-pub fn request_raw<B: ResourceBroker>(
+/// methods and bodies; the selected client remains responsible for egress.
+pub fn request_raw<B: ResourceClient>(
     request: ResourceRequest,
-    broker: &mut B,
+    client: &mut B,
 ) -> Result<ResourceResponse, String> {
     request.validate()?;
     let method = request.method.clone();
-    let response = broker.fetch(request)?;
+    let response = client.fetch(request)?;
     response.validate(&method)?;
     Ok(response)
 }
@@ -230,7 +230,7 @@ fn default_page_text_limit() -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowserRequest, MAX_PAGE_TEXT_BYTES, PageSnapshot, ResourceBroker, ResourceRequest,
+        BrowserRequest, MAX_PAGE_TEXT_BYTES, PageSnapshot, ResourceClient, ResourceRequest,
         ResourceResponse, request_raw,
     };
 
@@ -297,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn broker_response_and_snapshot_are_bounded() {
+    fn client_response_and_snapshot_are_bounded() {
         let head = ResourceResponse { status: 200, headers: Vec::new(), body: Vec::new() };
         assert!(head.validate("HEAD").is_ok());
         assert!(ResourceResponse { body: vec![1], ..head }.validate("HEAD").is_err());
@@ -316,18 +316,18 @@ mod tests {
     }
 
     #[test]
-    fn raw_request_preserves_method_and_body_for_the_broker() {
+    fn raw_request_preserves_method_and_body_for_the_client() {
         #[derive(Default)]
-        struct RecordingBroker(Option<ResourceRequest>);
+        struct RecordingClient(Option<ResourceRequest>);
 
-        impl ResourceBroker for RecordingBroker {
+        impl ResourceClient for RecordingClient {
             fn fetch(&mut self, request: ResourceRequest) -> Result<ResourceResponse, String> {
                 self.0 = Some(request);
                 Ok(ResourceResponse { status: 204, headers: Vec::new(), body: Vec::new() })
             }
         }
 
-        let mut broker = RecordingBroker::default();
+        let mut client = RecordingClient::default();
         let response = request_raw(
             ResourceRequest {
                 url: "https://example.org/submit".into(),
@@ -336,11 +336,11 @@ mod tests {
                 body: br#"{"ok":true}"#.to_vec(),
                 redirect_index: 0,
             },
-            &mut broker,
+            &mut client,
         )
         .expect("raw request");
         assert_eq!(response.status, 204);
-        let request = broker.0.expect("broker received request");
+        let request = client.0.expect("client received request");
         assert_eq!(request.method, "PATCH");
         assert_eq!(request.body, br#"{"ok":true}"#);
     }

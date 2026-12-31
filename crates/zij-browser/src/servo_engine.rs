@@ -1,5 +1,5 @@
 use crate::{
-    BrowserRequest, MAX_RESOURCE_COUNT, MAX_RESPONSE_BYTES, PageSnapshot, ResourceBroker,
+    BrowserRequest, MAX_RESOURCE_COUNT, MAX_RESPONSE_BYTES, PageSnapshot, ResourceClient,
     ResourceRequest, ResourceResponse,
 };
 use dpi::PhysicalSize;
@@ -16,17 +16,17 @@ use std::time::{Duration, Instant};
 
 /// Browser-owned direct egress. The selected OS sandbox and host firewall are
 /// the authority for network policy; this client deliberately allows loopback.
-pub struct DirectResourceBroker {
+pub struct DirectResourceClient {
     timeout: Duration,
 }
 
-impl DirectResourceBroker {
+impl DirectResourceClient {
     pub fn new(timeout: Duration) -> Result<Self, String> {
         Ok(Self { timeout })
     }
 }
 
-impl ResourceBroker for DirectResourceBroker {
+impl ResourceClient for DirectResourceClient {
     fn fetch(&mut self, request: ResourceRequest) -> Result<ResourceResponse, String> {
         let url = request.validate()?;
         let client = reqwest::blocking::Client::builder()
@@ -81,7 +81,7 @@ impl ResourceBroker for DirectResourceBroker {
 }
 
 struct RetrievalDelegate<B> {
-    broker: RefCell<B>,
+    client: RefCell<B>,
     resource_count: RefCell<u16>,
     redirect_count: RefCell<u8>,
     response_bytes: RefCell<usize>,
@@ -89,7 +89,7 @@ struct RetrievalDelegate<B> {
     failure: RefCell<Option<String>>,
 }
 
-impl<B: ResourceBroker> RetrievalDelegate<B> {
+impl<B: ResourceClient> RetrievalDelegate<B> {
     fn fail(&self, reason: impl Into<String>) {
         let mut failure = self.failure.borrow_mut();
         if failure.is_none() {
@@ -138,7 +138,7 @@ impl<B: ResourceBroker> RetrievalDelegate<B> {
         };
 
         let response = match request.validate() {
-            Ok(_) => self.broker.borrow_mut().fetch(request),
+            Ok(_) => self.client.borrow_mut().fetch(request),
             Err(error) => Err(error),
         };
         let response = match response {
@@ -183,7 +183,7 @@ impl<B: ResourceBroker> RetrievalDelegate<B> {
         let status = match StatusCode::from_u16(response.status) {
             Ok(status) => status,
             Err(error) => {
-                self.fail(format!("broker returned an invalid status: {error}"));
+                self.fail(format!("client returned an invalid status: {error}"));
                 load.intercept(WebResourceResponse::new(servo_url)).cancel();
                 return;
             }
@@ -197,7 +197,7 @@ impl<B: ResourceBroker> RetrievalDelegate<B> {
     }
 }
 
-impl<B: ResourceBroker> WebViewDelegate for RetrievalDelegate<B> {
+impl<B: ResourceClient> WebViewDelegate for RetrievalDelegate<B> {
     fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
         if matches!(request.url.scheme(), "http" | "https") {
             request.allow();
@@ -215,7 +215,7 @@ impl<B: ResourceBroker> WebViewDelegate for RetrievalDelegate<B> {
     }
 }
 
-impl<B: ResourceBroker> ServoDelegate for RetrievalDelegate<B> {
+impl<B: ResourceClient> ServoDelegate for RetrievalDelegate<B> {
     fn load_web_resource(&self, load: WebResourceLoad) {
         self.intercept(load);
     }
@@ -225,25 +225,25 @@ fn response_headers(entries: &[(String, String)]) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     for (name, value) in entries {
         let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| "broker returned an invalid response header name".to_owned())?;
+            .map_err(|_| "client returned an invalid response header name".to_owned())?;
         let value = HeaderValue::from_str(value)
-            .map_err(|_| "broker returned an invalid response header value".to_owned())?;
+            .map_err(|_| "client returned an invalid response header value".to_owned())?;
         headers.append(name, value);
     }
     Ok(headers)
 }
 
 /// Retrieve one page through Servo while routing every HTTP resource through
-/// the supplied broker. The caller must launch this function inside the
+/// the supplied client. The caller must launch this function inside the
 /// platform's verified sandbox; Servo's interception API alone is not a
 /// network sandbox and unsupported protocols must remain blocked by the OS.
-pub fn retrieve_with_servo<B: ResourceBroker + 'static>(
+pub fn retrieve_with_servo<B: ResourceClient + 'static>(
     request: BrowserRequest,
-    mut broker: B,
+    mut client: B,
 ) -> Result<PageSnapshot, String> {
     let parsed_url = request.validate()?;
     if request.method == "HEAD" {
-        let response = broker.fetch(ResourceRequest {
+        let response = client.fetch(ResourceRequest {
             url: parsed_url.to_string(),
             method: "HEAD".into(),
             headers: Vec::new(),
@@ -265,7 +265,7 @@ pub fn retrieve_with_servo<B: ResourceBroker + 'static>(
     ensure_crypto_provider()?;
     let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
     let delegate = Rc::new(RetrievalDelegate {
-        broker: RefCell::new(broker),
+        client: RefCell::new(client),
         resource_count: RefCell::new(0),
         redirect_count: RefCell::new(0),
         response_bytes: RefCell::new(0),
@@ -371,9 +371,9 @@ mod tests {
     use crate::ResourceResponse;
 
     #[derive(Clone, Default)]
-    struct HeadBroker(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    struct HeadClient(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
-    impl ResourceBroker for HeadBroker {
+    impl ResourceClient for HeadClient {
         fn fetch(&mut self, request: ResourceRequest) -> Result<ResourceResponse, String> {
             self.0.lock().expect("request lock").push(request.method);
             Ok(ResourceResponse { status: 204, headers: Vec::new(), body: Vec::new() })
@@ -381,9 +381,9 @@ mod tests {
     }
 
     #[test]
-    fn head_uses_only_the_broker_and_returns_metadata() {
-        let broker = HeadBroker::default();
-        let recorded = std::sync::Arc::clone(&broker.0);
+    fn head_uses_only_the_client_and_returns_metadata() {
+        let client = HeadClient::default();
+        let recorded = std::sync::Arc::clone(&client.0);
         let request = BrowserRequest {
             url: "https://example.org/".into(),
             method: "HEAD".into(),
@@ -392,7 +392,7 @@ mod tests {
             max_text_bytes: 128,
         };
 
-        let snapshot = retrieve_with_servo(request, broker).expect("HEAD retrieval");
+        let snapshot = retrieve_with_servo(request, client).expect("HEAD retrieval");
 
         assert_eq!(snapshot.status, 204);
         assert_eq!(snapshot.resource_count, 1);
@@ -417,8 +417,8 @@ mod tests {
                 )
                 .expect("write local response");
         });
-        let mut broker = DirectResourceBroker::new(Duration::from_secs(2)).expect("direct broker");
-        let response = broker
+        let mut client = DirectResourceClient::new(Duration::from_secs(2)).expect("direct client");
+        let response = client
             .fetch(ResourceRequest {
                 url: format!("http://{address}/"),
                 method: "GET".into(),
@@ -453,8 +453,8 @@ mod tests {
             stream.write_all(response.as_bytes()).expect("write redirect response");
         });
 
-        let mut broker = DirectResourceBroker::new(Duration::from_secs(2)).expect("direct broker");
-        let response = broker
+        let mut client = DirectResourceClient::new(Duration::from_secs(2)).expect("direct client");
+        let response = client
             .fetch(ResourceRequest {
                 url: format!("http://{source_address}/start"),
                 method: "GET".into(),
@@ -474,15 +474,15 @@ mod tests {
     }
 
     #[test]
-    fn get_renders_a_page_using_only_brokered_get_or_head_requests() {
+    fn get_renders_a_page_using_only_cliented_get_or_head_requests() {
         #[derive(Clone, Default)]
-        struct PageBroker(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+        struct PageClient(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
-        impl ResourceBroker for PageBroker {
+        impl ResourceClient for PageClient {
             fn fetch(&mut self, request: ResourceRequest) -> Result<ResourceResponse, String> {
                 self.0.lock().expect("request lock").push(request.method.clone());
                 let body = if request.url == "https://example.org/" && request.method == "GET" {
-                    b"<!doctype html><title>brokered page</title><main>hello from the broker</main>"
+                    b"<!doctype html><title>cliented page</title><main>hello from the client</main>"
                         .to_vec()
                 } else {
                     Vec::new()
@@ -495,8 +495,8 @@ mod tests {
             }
         }
 
-        let broker = PageBroker::default();
-        let recorded = std::sync::Arc::clone(&broker.0);
+        let client = PageClient::default();
+        let recorded = std::sync::Arc::clone(&client.0);
         let request = BrowserRequest {
             url: "https://example.org/".into(),
             method: "GET".into(),
@@ -505,11 +505,11 @@ mod tests {
             max_text_bytes: 4096,
         };
 
-        let snapshot = retrieve_with_servo(request, broker).expect("GET retrieval");
+        let snapshot = retrieve_with_servo(request, client).expect("GET retrieval");
 
         assert_eq!(snapshot.status, 200);
-        assert_eq!(snapshot.title, "brokered page");
-        assert!(snapshot.text.contains("hello from the broker"));
+        assert_eq!(snapshot.title, "cliented page");
+        assert!(snapshot.text.contains("hello from the client"));
         let methods = recorded.lock().expect("request lock");
         assert!(!methods.is_empty());
         assert!(methods.iter().all(|method| matches!(method.as_str(), "GET" | "HEAD")));

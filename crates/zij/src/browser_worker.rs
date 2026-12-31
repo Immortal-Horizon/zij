@@ -115,7 +115,7 @@ async fn run_browser_request(
         };
         let response = tokio::task::spawn_blocking(move || {
             let mut client =
-                zij_browser::DirectResourceBroker::new(Duration::from_millis(timeout_ms))?;
+                zij_browser::DirectResourceClient::new(Duration::from_millis(timeout_ms))?;
             zij_browser::request_raw(raw, &mut client)
         })
         .await
@@ -134,7 +134,7 @@ async fn run_browser_request(
     }
 
     let snapshot = tokio::task::spawn_blocking(move || {
-        let client = zij_browser::DirectResourceBroker::new(Duration::from_millis(timeout_ms))?;
+        let client = zij_browser::DirectResourceClient::new(Duration::from_millis(timeout_ms))?;
         zij_browser::retrieve_with_servo(browser_request, client)
     })
     .await
