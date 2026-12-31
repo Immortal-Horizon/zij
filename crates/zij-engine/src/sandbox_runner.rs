@@ -13,6 +13,7 @@ pub struct SandboxRunner {
     registry: BackendRegistry,
     composer: SandboxComposer,
     backend_name: String,
+    default_limits: zij_sandbox::ResourceLimits,
 }
 
 impl SandboxRunner {
@@ -29,11 +30,22 @@ impl SandboxRunner {
                 "sandbox backend `{backend_name}` is not registered"
             )));
         }
-        Ok(Self { registry, composer, backend_name })
+        Ok(Self {
+            registry,
+            composer,
+            backend_name,
+            default_limits: zij_sandbox::ResourceLimits::default(),
+        })
+    }
+
+    #[must_use]
+    pub fn with_default_limits(mut self, limits: zij_sandbox::ResourceLimits) -> Self {
+        self.default_limits = limits;
+        self
     }
 
     pub fn plan(&self, spec: SandboxSpec) -> Result<SandboxPlan, SandboxError> {
-        self.composer.resolve(spec, self.backend_name.clone())
+        self.composer.resolve(self.apply_defaults(spec), self.backend_name.clone())
     }
 
     /// Resolve a tool-specific plan by adding a declarative layer to the
@@ -44,7 +56,10 @@ impl SandboxRunner {
         spec: SandboxSpec,
         layer: impl zij_sandbox::SandboxLayer + 'static,
     ) -> Result<SandboxPlan, SandboxError> {
-        self.composer.clone().with_layer(layer).resolve(spec, self.backend_name.clone())
+        self.composer
+            .clone()
+            .with_layer(layer)
+            .resolve(self.apply_defaults(spec), self.backend_name.clone())
     }
 
     pub fn capabilities(&self) -> Result<BackendCapabilities, SandboxError> {
@@ -77,6 +92,22 @@ impl SandboxRunner {
 
     pub fn backend_name(&self) -> &str {
         &self.backend_name
+    }
+
+    fn apply_defaults(&self, mut spec: SandboxSpec) -> SandboxSpec {
+        if spec.limits.memory_bytes.is_none() {
+            spec.limits.memory_bytes = self.default_limits.memory_bytes;
+        }
+        if spec.limits.process_count.is_none() {
+            spec.limits.process_count = self.default_limits.process_count;
+        }
+        if spec.limits.timeout == zij_sandbox::ResourceLimits::default().timeout {
+            spec.limits.timeout = self.default_limits.timeout;
+        }
+        if spec.limits.output_bytes == zij_sandbox::ResourceLimits::default().output_bytes {
+            spec.limits.output_bytes = self.default_limits.output_bytes;
+        }
+        spec
     }
 }
 
@@ -145,5 +176,34 @@ mod tests {
             .unwrap();
         assert_eq!(runner.backend_name(), "noop");
         assert_eq!(plan.backend_name, "noop");
+    }
+
+    #[test]
+    fn configured_limits_fill_missing_plan_values_without_overriding_explicit_values() {
+        let runner = SandboxRunner::new(SandboxMode::Off, None, SandboxComposer::new())
+            .unwrap()
+            .with_default_limits(zij_sandbox::ResourceLimits {
+                memory_bytes: Some(64 * 1024 * 1024),
+                process_count: Some(8),
+                timeout: Some(std::time::Duration::from_secs(10)),
+                output_bytes: Some(1024),
+            });
+        let plan = runner
+            .plan(SandboxSpec { mode: SandboxMode::Off, ..SandboxSpec::new("/bin/sh", "/") })
+            .unwrap();
+        assert_eq!(plan.limits.memory_bytes, Some(64 * 1024 * 1024));
+        assert_eq!(plan.limits.process_count, Some(8));
+        assert_eq!(plan.limits.timeout, Some(std::time::Duration::from_secs(10)));
+        let explicit = runner
+            .plan(SandboxSpec {
+                mode: SandboxMode::Off,
+                limits: zij_sandbox::ResourceLimits {
+                    memory_bytes: Some(128 * 1024 * 1024),
+                    ..Default::default()
+                },
+                ..SandboxSpec::new("/bin/sh", "/")
+            })
+            .unwrap();
+        assert_eq!(explicit.limits.memory_bytes, Some(128 * 1024 * 1024));
     }
 }

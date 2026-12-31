@@ -519,9 +519,41 @@ impl Runtime {
         for toolchain in &sandbox_config.toolchains {
             composer = composer.with_layer(zij_sandbox::ToolchainLayer::profile(toolchain.clone()));
         }
+        if !sandbox_config.grants.is_empty() {
+            let grants = sandbox_config
+                .grants
+                .iter()
+                .map(|grant| zij_sandbox::TopicalGrant {
+                    name: grant.name.clone(),
+                    host_path: grant.host_path.clone(),
+                    guest_path: grant.guest_path.clone(),
+                    access: match grant.access {
+                        zij_config::sandbox_config::SandboxGrantAccess::ReadOnly => {
+                            zij_sandbox::MountAccess::ReadOnly
+                        }
+                        zij_config::sandbox_config::SandboxGrantAccess::ReadWrite => {
+                            zij_sandbox::MountAccess::ReadWrite
+                        }
+                    },
+                })
+                .collect();
+            composer = composer.with_layer(zij_sandbox::TopicalGrantLayer { grants });
+        }
+        composer = composer.with_layer(zij_sandbox::PolicyCeilingLayer {
+            max_memory_bytes: sandbox_config.memory_mb.map(|mb| mb * 1024 * 1024),
+            max_process_count: sandbox_config.pids,
+            require_enforce: sandbox_mode == zij_sandbox::SandboxMode::Enforce,
+        });
+        let default_limits = zij_sandbox::ResourceLimits {
+            memory_bytes: sandbox_config.memory_mb.map(|mb| mb * 1024 * 1024),
+            process_count: sandbox_config.pids,
+            timeout: sandbox_config.timeout_ms.map(std::time::Duration::from_millis),
+            ..zij_sandbox::ResourceLimits::default()
+        };
         let sandbox_runner = Arc::new(
             crate::sandbox_runner::SandboxRunner::new(sandbox_mode, requested_backend, composer)
-                .map_err(|error| error.to_string())?,
+                .map_err(|error| error.to_string())?
+                .with_default_limits(default_limits),
         );
         // Container execution is intentionally held while the composable
         // sandbox backend is rolled out. It is not advertised as a built-in
