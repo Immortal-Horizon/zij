@@ -22,4 +22,12 @@ impl zij_tools::worker_runtime::WorkerRuntimeHost for LinuxWorkerRuntimeHost {
                 .unwrap_or_else(|| PathBuf::from("/workspace")),
         )
     }
+
+    fn use_direct_workspace_paths(&self) -> bool {
+        true
+    }
+
+    fn use_direct_network(&self) -> bool {
+        true
+    }
 }

@@ -97,6 +97,21 @@ pub trait WorkerRuntimeHost: Send + Sync {
     fn worker_scratch_directory(&self) -> Option<std::path::PathBuf> {
         None
     }
+
+    /// Return true when the launcher has already confined the worker's
+    /// process-visible filesystem to the admitted workspace. In that mode the
+    /// worker may use ordinary paths inside the synthetic root and does not
+    /// need inherited descriptor plumbing.
+    fn use_direct_workspace_paths(&self) -> bool {
+        false
+    }
+
+    /// Return true when the worker shares the host network namespace and the
+    /// host owns any network policy. Direct networking deliberately bypasses
+    /// the legacy daemon egress proxy.
+    fn use_direct_network(&self) -> bool {
+        false
+    }
 }
 
 /// Complete, per-call scope for a host-provided workspace filesystem.
@@ -663,8 +678,9 @@ async fn run_request_with_proxy(
         return response(WorkerOutcome::Failed { kind: WorkerFailureKind::Setup, message: error });
     }
 
-    let network_tool =
-        request.tool.id == crate::worker::SHELL && !request.capabilities.egress.is_empty();
+    let network_tool = request.tool.id == crate::worker::SHELL
+        && !request.capabilities.egress.is_empty()
+        && !host.use_direct_network();
     if network_tool && let Err(error) = host.prepare_broker_network() {
         return response(WorkerOutcome::Failed { kind: WorkerFailureKind::Setup, message: error });
     }
@@ -1019,7 +1035,9 @@ fn worker_context(
     }
 
     #[cfg(unix)]
-    let preopened_roots = if host_filesystem.is_some() {
+    let preopened_roots = if host.use_direct_workspace_paths() {
+        None
+    } else if host_filesystem.is_some() {
         if std::env::var_os("NEURUST_WORKSPACE_FD").is_some()
             || std::env::var_os("NEURUST_EXTERNAL_WORKSPACE_FDS").is_some()
         {

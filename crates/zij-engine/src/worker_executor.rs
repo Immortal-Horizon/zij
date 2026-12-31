@@ -807,6 +807,189 @@ impl LinuxSandboxExecutor {
         Ok(output)
     }
 
+    /// Execute a one-shot worker through the composable sandbox runner. This
+    /// is the common path for built-in tools and extension workers; the legacy
+    /// brokered launcher below remains only for persistent services while they
+    /// are being migrated.
+    async fn execute_worker_with_runner(
+        &self,
+        tool: &ToolRegistration,
+        context: &ToolContext,
+        request: &WorkerRequest,
+        capabilities: &ToolExecutionCapabilities,
+        pinned_executables: &[PathBuf],
+    ) -> Result<ToolOutput, String> {
+        let runner = self
+            .sandbox_runner
+            .as_ref()
+            .ok_or_else(|| "sandbox runner is not configured".to_owned())?;
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("cannot resolve Zij Agent executable: {error}"))?;
+        let workspace = if request.capabilities.workspace == WorkspaceAccess::None {
+            None
+        } else {
+            Some(
+                context
+                    .workspace_root
+                    .canonicalize()
+                    .map_err(|error| format!("cannot resolve worker workspace: {error}"))?,
+            )
+        };
+        let mode = if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off {
+            zij_sandbox::SandboxMode::Off
+        } else {
+            zij_sandbox::SandboxMode::Enforce
+        };
+        let host_workdir = workspace.clone().unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
+        let guest_workdir = if mode == zij_sandbox::SandboxMode::Off {
+            host_workdir.clone()
+        } else if workspace.is_some() {
+            PathBuf::from("/workspace")
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let mut spec = zij_sandbox::SandboxSpec {
+            mode,
+            program: executable.clone(),
+            args: vec![worker_entrypoint(&request.tool.id).to_owned()],
+            workdir: guest_workdir,
+            workspace_roots: Vec::new(),
+            mount_workspace: false,
+            topical_grants: Vec::new(),
+            limits: zij_sandbox::ResourceLimits {
+                memory_bytes: Some(request.capabilities.memory_bytes),
+                process_count: Some(request.capabilities.process_count),
+                timeout: Some(Duration::from_millis(request.capabilities.timeout_ms)),
+                output_bytes: Some(request.capabilities.output_bytes as usize),
+            },
+            ..zij_sandbox::SandboxSpec::new(executable.clone(), host_workdir)
+        };
+        let mut layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = Vec::new();
+        if let Some(root) = &workspace {
+            let access = match request.capabilities.workspace {
+                WorkspaceAccess::ReadOnly => zij_sandbox::MountAccess::ReadOnly,
+                WorkspaceAccess::ReadWrite | WorkspaceAccess::TargetWrite => {
+                    zij_sandbox::MountAccess::ReadWrite
+                }
+                WorkspaceAccess::None => unreachable!(),
+            };
+            layers.push(Box::new(zij_sandbox::WorkspaceLayer::new(root.clone(), access)));
+        }
+        let grant = WorkspaceGrant::from_admitted_path_with_executables(
+            workspace.as_deref().unwrap_or_else(|| Path::new("/")),
+            request.capabilities.workspace,
+            &capabilities.approved_external_paths,
+            &request.capabilities.sensitive_read_paths,
+            pinned_executables,
+        )?;
+        let mut mounts = Vec::new();
+        let external_access = match request.capabilities.workspace {
+            WorkspaceAccess::ReadOnly => zij_sandbox::MountAccess::ReadOnly,
+            WorkspaceAccess::ReadWrite | WorkspaceAccess::TargetWrite => {
+                zij_sandbox::MountAccess::ReadWrite
+            }
+            WorkspaceAccess::None => zij_sandbox::MountAccess::ReadOnly,
+        };
+        for external in grant.external_path_grants() {
+            mounts.push(zij_sandbox::MountSpec::host_bind(
+                external.source_path(),
+                external.mount_path(),
+                external_access,
+                "approved_external_path",
+            ));
+        }
+        for executable_path in grant.executable_grants().iter().map(|grant| grant.path()) {
+            mounts.push(zij_sandbox::MountSpec::host_bind(
+                executable_path,
+                executable_path,
+                zij_sandbox::MountAccess::ReadOnly,
+                "pinned_executable",
+            ));
+        }
+        if mode == zij_sandbox::SandboxMode::Enforce {
+            mounts.push(zij_sandbox::MountSpec::host_bind(
+                &executable,
+                &executable,
+                zij_sandbox::MountAccess::ReadOnly,
+                "zij-worker-executable",
+            ));
+            for secret in grant.sensitive_mounts() {
+                mounts.push(zij_sandbox::MountSpec::host_bind(
+                    "/dev/null",
+                    secret.path(),
+                    zij_sandbox::MountAccess::ReadOnly,
+                    "secret-mask",
+                ));
+            }
+        }
+        if !mounts.is_empty() {
+            layers.push(Box::new(zij_sandbox::DeclarativeLayer {
+                id: "worker-capabilities".to_owned(),
+                stage: zij_sandbox::LayerStage::Tool,
+                mounts,
+                env: Vec::new(),
+            }));
+        }
+        let workspace_env = if mode == zij_sandbox::SandboxMode::Enforce {
+            "/workspace".to_owned()
+        } else {
+            workspace.as_ref().map_or_else(|| host_workdir.to_string_lossy().into_owned(), |p| p.to_string_lossy().into_owned())
+        };
+        layers.push(Box::new(zij_sandbox::DeclarativeLayer {
+            id: "worker-environment".to_owned(),
+            stage: zij_sandbox::LayerStage::Tool,
+            mounts: Vec::new(),
+            env: vec![
+                zij_sandbox::EnvDirective {
+                    key: "NEURUST_WORKSPACE_ROOT".to_owned(),
+                    value: workspace_env,
+                    sandbox_only: false,
+                    origin: "worker-environment".to_owned(),
+                },
+                zij_sandbox::EnvDirective {
+                    key: "ZIJ_SANDBOX_MODE".to_owned(),
+                    value: if mode == zij_sandbox::SandboxMode::Off { "off" } else { "enforce" }.to_owned(),
+                    sandbox_only: false,
+                    origin: "worker-environment".to_owned(),
+                },
+            ],
+        }));
+        spec.env = Vec::new();
+        let (plan, child) = runner
+            .spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture)
+            .map_err(|error| error.to_string())?;
+        let mut child = tokio::process::Child::from_std(child.into_inner())
+            .map_err(|error| format!("cannot adopt sandbox worker: {error}"))?;
+        let mut stdin = child.stdin.take().ok_or_else(|| "worker stdin was not created".to_owned())?;
+        let mut stdout = child.stdout.take().ok_or_else(|| "worker stdout was not created".to_owned())?;
+        write_request(&mut stdin, request).await?;
+        drop(stdin);
+        let timeout = request.capabilities.timeout_ms;
+        let response = tokio::time::timeout(Duration::from_millis(timeout), read_response(&mut stdout, request))
+            .await
+            .map_err(|_| "sandbox worker timed out".to_owned())??;
+        let status = child.wait().await.map_err(|error| format!("cannot reap sandbox worker: {error}"))?;
+        if !status.success() {
+            return Err(format!("sandbox worker exited with status {status}"));
+        }
+        match response.outcome {
+            WorkerOutcome::Completed { mut output } => {
+                let mut metadata = match std::mem::replace(&mut output.metadata, Value::Null) {
+                    Value::Object(value) => value,
+                    _ => serde_json::Map::new(),
+                };
+                metadata.insert("sandbox_backend".to_owned(), Value::String(plan.backend_name));
+                metadata.insert("sandbox_mode".to_owned(), serde_json::to_value(plan.mode).unwrap_or(Value::Null));
+                metadata.insert("sandbox_warnings".to_owned(), serde_json::to_value(plan.warnings).unwrap_or(Value::Null));
+                output.metadata = Value::Object(metadata);
+                Ok(output)
+            }
+            WorkerOutcome::Failed { kind, message } => Err(format!("{kind:?}: {message}")),
+        }
+    }
+
     async fn execute_worker(
         &self,
         tool: Arc<ToolRegistration>,
@@ -882,6 +1065,25 @@ impl LinuxSandboxExecutor {
                     .expect("formatter settings serialize");
         }
         let original_input = request.input.clone();
+        if self.sandbox_runner.is_some() {
+            let output = self
+                .execute_worker_with_runner(tool.as_ref(), context, &request, &capabilities, &pinned_executables)
+                .await?;
+            let Some(formatter_config) = formatter_config else { return Ok(output) };
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(request.capabilities.timeout_ms);
+            return self
+                .format_after_write(FormatAfterWrite {
+                    tool: tool.as_ref(),
+                    context,
+                    input: &original_input,
+                    request: &request,
+                    config: formatter_config,
+                    output,
+                    deadline,
+                })
+                .await;
+        }
         let limits = WorkerLimits {
             memory_bytes: request.capabilities.memory_bytes,
             process_count: request.capabilities.process_count,
