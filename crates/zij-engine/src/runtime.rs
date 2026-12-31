@@ -555,6 +555,14 @@ impl Runtime {
                     )
                 })
                 .collect::<Vec<_>>();
+            let mut mounts = mounts;
+            mounts.extend(layer.scratch_dirs.iter().map(|path| zij_sandbox::MountSpec {
+                source: zij_sandbox::MountSource::Tmpfs { max_size_bytes: None },
+                target: path.clone(),
+                access: zij_sandbox::MountAccess::ReadWrite,
+                optional: false,
+                origin: layer_id.clone(),
+            }));
             let env = layer
                 .env
                 .into_iter()
