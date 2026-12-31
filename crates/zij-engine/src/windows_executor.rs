@@ -479,10 +479,9 @@ impl SandboxedWorker for WindowsSandboxedWorker {
             }
             requirements.verify_request(request)?;
             let destinations = request.capabilities.egress.clone();
-            let scope = request.capabilities.network_scope.unwrap_or_default();
             let off =
                 request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off;
-            let broker_egress = false;
+            let scope = request.capabilities.network_scope.unwrap_or_default();
             let call = SandboxCallAttestation {
                 backend_id: BACKEND_ID.to_owned(),
                 session_id: request.session_id.clone(),
@@ -500,7 +499,6 @@ impl SandboxedWorker for WindowsSandboxedWorker {
                     SandboxControl::OutputLimit,
                 ]
                 .into_iter()
-                .chain(broker_egress.then_some(SandboxControl::BrokeredEgress))
                 .collect(),
                 egress: destinations.clone(),
                 timeout_ms: request.capabilities.timeout_ms,
@@ -751,6 +749,10 @@ fn windows_attestation(
     } else {
         network_scope_control(scope)
     });
+    // Brokered egress is retired; brokered scope means no direct network on
+    // Windows and the destination list is ignored by the worker.
+    controls.remove(&SandboxControl::BrokeredEgress);
+    unavailable_controls.insert(SandboxControl::BrokeredEgress);
     SandboxAttestation {
         backend_id: BACKEND_ID.to_owned(),
         controls,
@@ -827,7 +829,7 @@ mod tests {
             .expect("Windows worker attests every required control");
         assert!(attestation.controls.contains(&SandboxControl::SecretMasking));
         assert!(attestation.controls.contains(&SandboxControl::HardlinkWriteGuard));
-        assert!(attestation.controls.contains(&SandboxControl::BrokeredEgress));
+        assert!(attestation.unavailable_controls.contains(&SandboxControl::BrokeredEgress));
         assert_eq!(attestation.workspace_origin, Some(root));
     }
 

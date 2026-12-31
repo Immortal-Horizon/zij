@@ -2010,25 +2010,10 @@ fn linux_lifetime_attestation(
 ) -> SandboxAttestation {
     let mut requirements = SandboxRequirements::for_capabilities(capabilities);
     requirements.allowed_unavailable_controls = allowed_unavailable_controls.clone();
-    let network_control = if capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off
-    {
-        SandboxControl::UnrestrictedNetwork
-    } else {
-        match capabilities.network_scope {
-            Some(neurust_core::permission::NetworkScope::DirectPublic) => {
-                SandboxControl::DirectPublicNetwork
-            }
-            Some(neurust_core::permission::NetworkScope::PrivateOnly) => {
-                SandboxControl::PrivateNetwork
-            }
-            Some(neurust_core::permission::NetworkScope::Unrestricted) => {
-                SandboxControl::UnrestrictedNetwork
-            }
-            None | Some(neurust_core::permission::NetworkScope::BrokeredDestinations) => {
-                SandboxControl::NoDirectNetwork
-            }
-        }
-    };
+    // Linux workers share the host network namespace by design. The sandbox
+    // therefore attests direct unrestricted networking; destination-scoped
+    // broker claims are never reported as enforced controls.
+    let network_control = SandboxControl::UnrestrictedNetwork;
     let mut controls = requirements.controls.clone();
     for unavailable in allowed_unavailable_controls {
         controls.remove(unavailable);
