@@ -431,6 +431,9 @@ impl LinuxSandboxExecutor {
         operation: zij_protocol::checkpoints::Operation,
     ) -> Result<serde_json::Value, String> {
         const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+        if self.sandbox_runner.is_none() {
+            return Err("verified composable sandbox backend is unavailable".to_owned());
+        }
         let workspace_root = workspace_root
             .canonicalize()
             .map_err(|error| format!("cannot resolve checkpoint workspace: {error}"))?;
@@ -671,6 +674,9 @@ impl LinuxSandboxExecutor {
         working_directory: &Path,
     ) -> Option<String> {
         const OUTPUT_LIMIT: usize = 1024 * 1024;
+        if self.sandbox_runner.is_none() {
+            return None;
+        }
         if self.sandbox_runner.is_some() {
             return self.git_status_output_with_runner(workspace_root, working_directory).await;
         }
@@ -1444,132 +1450,29 @@ impl LinuxSandboxExecutor {
                     .expect("formatter settings serialize");
         }
         let original_input = request.input.clone();
-        if self.sandbox_runner.is_some() {
-            if let Some(output) = tool.prepare_worker(context, &request.input, &capabilities).await? {
-                return Ok(output);
-            }
-            let output = self
-                .execute_worker_with_runner(tool.as_ref(), context, &request, &capabilities, &pinned_executables)
-                .await?;
-            let Some(formatter_config) = formatter_config else { return Ok(output) };
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_millis(request.capabilities.timeout_ms);
-            return self
-                .format_after_write(FormatAfterWrite {
-                    tool: tool.as_ref(),
-                    context,
-                    input: &original_input,
-                    request: &request,
-                    config: formatter_config,
-                    output,
-                    deadline,
-                })
-                .await;
+        if self.sandbox_runner.is_none() {
+            return Err("verified composable sandbox backend is unavailable".to_owned());
         }
-        let limits = WorkerLimits {
-            memory_bytes: request.capabilities.memory_bytes,
-            process_count: request.capabilities.process_count,
-            timeout: Duration::from_millis(request.capabilities.timeout_ms),
-            output_bytes: request.capabilities.output_bytes as usize,
-        }
-        .validate()?;
-        let deadline = tokio::time::Instant::now() + limits.timeout;
-        let policy = capabilities.egress_policy(tool.name());
-        let broker_egress = if request.capabilities.network_scope.unwrap_or_default()
-            == neurust_core::permission::NetworkScope::BrokeredDestinations
-        {
-            broker_destinations(&policy, tool.name())
-        } else {
-            Vec::new()
-        };
-        let workspace = WorkspaceGrant::from_admitted_path_with_executables(
-            &context.workspace_root,
-            request.capabilities.workspace,
-            &capabilities.approved_external_paths,
-            &request.capabilities.sensitive_read_paths,
-            &pinned_executables,
-        )?;
-        request.capabilities.external_workspace_roots = workspace.external_workspace_roots()?;
         if let Some(output) = tool.prepare_worker(context, &request.input, &capabilities).await? {
             return Ok(output);
         }
-        drop(workspace);
-        zij_sandbox::worker_sandbox::verify_hardlink_write_snapshot(
-            tool.as_ref(),
-            context,
-            &request.input,
-            &capabilities,
-        )?;
-
-        let spec = SandboxLaunchSpec {
-            kind: SandboxWorkerKind::Tool {
-                session_id: request.session_id.clone(),
-                worker: request.tool.clone(),
-            },
-            capabilities: request.capabilities.clone(),
-            executable: std::env::current_exe()
-                .map_err(|error| format!("cannot resolve Zij Agent executable: {error}"))?,
-            arguments: vec![worker_entrypoint(&request.tool.id).to_owned()],
-            environment: Vec::new(),
-            executable_paths: pinned_executables,
-            working_directory: None,
-            allowed_unavailable_controls: linux_browser_unavailable_controls(&request)?,
-        };
-        let backend = LinuxSandboxBackend { executor: self, tool: tool.name().to_owned() };
-        let mut lease = tokio::time::timeout_at(deadline, backend.launch(spec))
-            .await
-            .map_err(|_| "sandbox worker timed out during startup".to_owned())??;
-        let verified_attestation = lease.attestation().clone();
-        let backend_id = backend.backend_id();
-        let call_requirements = SandboxCallRequirements::for_worker(&request, broker_egress);
-        let verify_call = move |attestation: &SandboxCallAttestation| {
-            if attestation.backend_id == backend_id {
-                Ok(())
-            } else {
-                Err("sandbox call attests an unexpected backend".to_owned())
-            }
-        };
-        let outcome = {
-            let exchange = lease.execute(&request, &call_requirements, &verify_call);
-            tokio::pin!(exchange);
-            tokio::select! {
-                response = &mut exchange => response,
-                () = tokio::time::sleep_until(deadline) => Err("sandbox worker timed out".to_owned()),
-                () = wait_interrupt(context.interrupt.as_deref()) => Err("sandbox worker was cancelled".to_owned()),
-            }
-        };
-        let cleanup = lease.stop().await;
-        let response = match outcome {
-            Ok(response) => {
-                cleanup?;
-                response
-            }
-            Err(error) => {
-                return Err(append_cleanup_failure(
-                    error,
-                    cleanup,
-                    "sandbox worker cleanup failed",
-                ));
-            }
-        };
-        let output = match response.outcome {
-            WorkerOutcome::Completed { mut output } => {
-                attach_verified_controls(&mut output, &verified_attestation);
-                Ok(output)
-            }
-            WorkerOutcome::Failed { kind, message } => Err(format!("{kind:?}: {message}")),
-        }?;
+        let output = self
+            .execute_worker_with_runner(tool.as_ref(), context, &request, &capabilities, &pinned_executables)
+            .await?;
         let Some(formatter_config) = formatter_config else { return Ok(output) };
-        self.format_after_write(FormatAfterWrite {
-            tool: tool.as_ref(),
-            context,
-            input: &original_input,
-            request: &request,
-            config: formatter_config,
-            output,
-            deadline,
-        })
-        .await
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_millis(request.capabilities.timeout_ms);
+        return self
+            .format_after_write(FormatAfterWrite {
+                tool: tool.as_ref(),
+                context,
+                input: &original_input,
+                request: &request,
+                config: formatter_config,
+                output,
+                deadline,
+            })
+            .await;
     }
 
     /// Browser workers use the composable runner directly. They deliberately
@@ -1774,7 +1677,7 @@ impl LinuxSandboxExecutor {
                 serde_json::Value::String(relative.to_string_lossy().into_owned());
             formatter_request.input["bom"] = serde_json::Value::Bool(bom);
             let formatter_output = match self
-                .run_formatter_worker(formatter_request, &scratch, context, deadline)
+                .run_formatter_worker(formatter_request, &scratch, context, deadline, &pinned_executables)
                 .await
             {
                 Ok(output) => output,
@@ -1896,7 +1799,15 @@ impl LinuxSandboxExecutor {
         workspace: &WorkspaceGrant,
         context: &ToolContext,
         deadline: tokio::time::Instant,
+        pinned_executables: &[PathBuf],
     ) -> Result<ToolOutput, String> {
+        if self.sandbox_runner.is_none() {
+            return Err("verified composable sandbox backend is unavailable".to_owned());
+        }
+        if self.sandbox_runner.is_some() {
+            let root = workspace.root().ok_or_else(|| "formatter workspace is unavailable".to_owned())?.to_path_buf();
+            return self.run_formatter_worker_with_runner(request, &root, deadline, pinned_executables).await;
+        }
         let limits = WorkerLimits {
             memory_bytes: request.capabilities.memory_bytes,
             process_count: request.capabilities.process_count,
@@ -1979,6 +1890,52 @@ impl LinuxSandboxExecutor {
         }
     }
 
+    async fn run_formatter_worker_with_runner(
+        &self,
+        request: WorkerRequest,
+        workspace_root: &Path,
+        deadline: tokio::time::Instant,
+        pinned_executables: &[PathBuf],
+    ) -> Result<ToolOutput, String> {
+        let runner = self.sandbox_runner.as_ref().ok_or_else(|| "sandbox runner is not configured".to_owned())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mode = if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off { zij_sandbox::SandboxMode::Off } else { zij_sandbox::SandboxMode::Enforce };
+        let mut mounts = vec![zij_sandbox::MountSpec::host_bind(&executable, &executable, zij_sandbox::MountAccess::ReadOnly, "formatter-worker")];
+        for (index, path) in pinned_executables.iter().enumerate() {
+            mounts.push(zij_sandbox::MountSpec::host_bind(path, PathBuf::from("/zij/bin").join(index.to_string()), zij_sandbox::MountAccess::ReadOnly, "formatter-executable"));
+            if mode == zij_sandbox::SandboxMode::Enforce { mounts.push(zij_sandbox::MountSpec::host_bind(path, path, zij_sandbox::MountAccess::ReadOnly, "formatter-executable-host-path")); }
+        }
+        let spec = zij_sandbox::SandboxSpec {
+            mode,
+            program: executable.clone(),
+            args: vec!["__worker".into()],
+            workdir: if mode == zij_sandbox::SandboxMode::Off { workspace_root.to_path_buf() } else { PathBuf::from("/workspace") },
+            mount_workspace: false,
+            limits: zij_sandbox::ResourceLimits { memory_bytes: Some(request.capabilities.memory_bytes), process_count: Some(request.capabilities.process_count), timeout: Some(Duration::from_millis(request.capabilities.timeout_ms)), output_bytes: Some(request.capabilities.output_bytes as usize) },
+            ..zij_sandbox::SandboxSpec::new(executable.clone(), workspace_root.to_path_buf())
+        };
+        let layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = vec![
+            Box::new(zij_sandbox::WorkspaceLayer::new(workspace_root.to_path_buf(), zij_sandbox::MountAccess::ReadWrite)),
+            Box::new(zij_sandbox::DeclarativeLayer { id: "formatter".into(), stage: zij_sandbox::LayerStage::Tool, mounts, env: vec![zij_sandbox::EnvDirective { key: "NEURUST_WORKSPACE_ROOT".into(), value: if mode == zij_sandbox::SandboxMode::Off { workspace_root.to_string_lossy().into_owned() } else { "/workspace".into() }, sandbox_only: false, origin: "formatter".into() }] }),
+        ];
+        let (_, child) = runner.spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture).map_err(|error| error.to_string())?;
+        let mut child = tokio::process::Child::from_std(child.into_inner()).map_err(|error| error.to_string())?;
+        let mut stdin = child.stdin.take().ok_or_else(|| "formatter stdin was not created".to_owned())?;
+        let mut stdout = child.stdout.take().ok_or_else(|| "formatter stdout was not created".to_owned())?;
+        write_request(&mut stdin, &request).await?;
+        drop(stdin);
+        let response = match tokio::time::timeout_at(deadline, read_response(&mut stdout, &request)).await {
+            Ok(response) => response?,
+            Err(_) => { let _ = child.kill().await; let _ = child.wait().await; return Err("formatter worker timed out".into()); }
+        };
+        let status = child.wait().await.map_err(|error| error.to_string())?;
+        if !status.success() { return Err(format!("formatter worker exited with status {status}")); }
+        match response.outcome {
+            WorkerOutcome::Completed { output } => Ok(output),
+            WorkerOutcome::Failed { kind, message } => Err(format!("{kind:?}: {message}")),
+        }
+    }
+
     async fn start_background_shell(
         &self,
         tool: Arc<ToolRegistration>,
@@ -1986,6 +1943,9 @@ impl LinuxSandboxExecutor {
         input: Value,
         capabilities: ToolExecutionCapabilities,
     ) -> Result<ToolOutput, String> {
+        if self.sandbox_runner.is_none() {
+            return Err("verified composable sandbox backend is unavailable".to_owned());
+        }
         if self.sandbox_runner.is_some() {
             return self.start_background_shell_with_runner(tool, context, input, capabilities).await;
         }
@@ -2405,6 +2365,9 @@ async fn start_mcp_transport(
     workspace_root: &Path,
     default_timeout: Duration,
 ) -> Result<Box<dyn neurust_mcp::mcp::transport::Transport>, String> {
+    if executor.sandbox_runner.is_none() {
+        return Err("verified composable sandbox backend is unavailable".to_owned());
+    }
     if config.server_url.is_some() {
         return Err(
             "remote HTTP MCP bootstrap is not enabled by the sandboxed stdio transport".into()
