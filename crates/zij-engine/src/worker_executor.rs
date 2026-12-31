@@ -168,11 +168,20 @@ fn checkpoint_approvals(
 
 impl LinuxSandboxExecutor {
     pub(crate) fn new() -> Self {
+        let sandbox_runner = crate::sandbox_runner::SandboxRunner::new(
+            zij_sandbox::SandboxMode::Enforce,
+            None,
+            zij_sandbox::SandboxComposer::new()
+                .with_layer(zij_sandbox::BaseOsLayer::default())
+                .with_layer(zij_sandbox::ScratchLayer::default()),
+        )
+        .ok()
+        .map(Arc::new);
         Self {
             bubblewrap: tokio::sync::OnceCell::new(),
             lsp_workers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             shell: None,
-            sandbox_runner: None,
+            sandbox_runner,
         }
     }
 
@@ -252,6 +261,9 @@ impl LinuxSandboxExecutor {
         tool: &str,
         mut request: WorkerRequest,
     ) -> Result<neurust_core::tool::worker::WorkerResponse, String> {
+        if self.sandbox_runner.is_some() {
+            return self.execute_user_worker_request_with_runner(tool, request).await;
+        }
         if let Some(runner) = &self.sandbox_runner {
             runner.capabilities().map_err(|error| error.to_string())?;
         }
@@ -336,6 +348,53 @@ impl LinuxSandboxExecutor {
         if let WorkerOutcome::Completed { output } = &mut response.outcome {
             attach_verified_controls(output, &verified_attestation);
         }
+        Ok(response)
+    }
+
+    async fn execute_user_worker_request_with_runner(
+        &self,
+        tool: &str,
+        mut request: WorkerRequest,
+    ) -> Result<neurust_core::tool::worker::WorkerResponse, String> {
+        let runner = self.sandbox_runner.as_ref().ok_or_else(|| "sandbox runner is not configured".to_owned())?;
+        let root = request.capabilities.workspace_origin.clone().ok_or_else(|| "user worker request has no workspace root".to_owned())?.canonicalize().map_err(|error| error.to_string())?;
+        let pinned = pin_shell_executables(&mut request)?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mode = if request.capabilities.sandbox_mode == neurust_core::permission::SandboxMode::Off { zij_sandbox::SandboxMode::Off } else { zij_sandbox::SandboxMode::Enforce };
+        let spec = zij_sandbox::SandboxSpec {
+            mode,
+            program: executable.clone(),
+            args: vec![worker_entrypoint(&request.tool.id).into()],
+            workdir: if mode == zij_sandbox::SandboxMode::Off { root.clone() } else { PathBuf::from("/workspace") },
+            mount_workspace: false,
+            limits: zij_sandbox::ResourceLimits { memory_bytes: Some(request.capabilities.memory_bytes), process_count: Some(request.capabilities.process_count), timeout: Some(Duration::from_millis(request.capabilities.timeout_ms)), output_bytes: Some(request.capabilities.output_bytes as usize) },
+            ..zij_sandbox::SandboxSpec::new(executable.clone(), root.clone())
+        };
+        let mut mounts = vec![zij_sandbox::MountSpec::host_bind(&executable, &executable, zij_sandbox::MountAccess::ReadOnly, "user-worker")];
+        for (index, path) in pinned.iter().enumerate() {
+            mounts.push(zij_sandbox::MountSpec::host_bind(path, PathBuf::from("/zij/bin").join(index.to_string()), zij_sandbox::MountAccess::ReadOnly, "user-executable"));
+            if mode == zij_sandbox::SandboxMode::Enforce { mounts.push(zij_sandbox::MountSpec::host_bind(path, path, zij_sandbox::MountAccess::ReadOnly, "user-executable-host-path")); }
+        }
+        for path in &request.capabilities.sensitive_read_paths {
+            mounts.push(zij_sandbox::MountSpec::host_bind("/dev/null", PathBuf::from("/workspace").join(path), zij_sandbox::MountAccess::ReadOnly, "secret-mask"));
+        }
+        let layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = vec![
+            Box::new(zij_sandbox::WorkspaceLayer::new(root.clone(), match request.capabilities.workspace { WorkspaceAccess::ReadOnly => zij_sandbox::MountAccess::ReadOnly, _ => zij_sandbox::MountAccess::ReadWrite })),
+            Box::new(zij_sandbox::DeclarativeLayer { id: "user-worker".into(), stage: zij_sandbox::LayerStage::Tool, mounts, env: vec![zij_sandbox::EnvDirective { key: "NEURUST_WORKSPACE_ROOT".into(), value: if mode == zij_sandbox::SandboxMode::Off { root.to_string_lossy().into_owned() } else { "/workspace".into() }, sandbox_only: false, origin: "user-worker".into() }] }),
+        ];
+        let (_, child) = runner.spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture).map_err(|error| error.to_string())?;
+        let mut child = tokio::process::Child::from_std(child.into_inner()).map_err(|error| error.to_string())?;
+        let mut stdin = child.stdin.take().ok_or_else(|| "user worker stdin was not created".to_owned())?;
+        let mut stdout = child.stdout.take().ok_or_else(|| "user worker stdout was not created".to_owned())?;
+        write_request(&mut stdin, &request).await?;
+        drop(stdin);
+        let response = match tokio::time::timeout(Duration::from_millis(request.capabilities.timeout_ms), read_response(&mut stdout, &request)).await {
+            Ok(response) => response?,
+            Err(_) => { let _ = child.kill().await; let _ = child.wait().await; return Err("user worker timed out".into()); }
+        };
+        let status = child.wait().await.map_err(|error| error.to_string())?;
+        if !status.success() { return Err(format!("user worker exited with status {status}")); }
+        let _ = tool;
         Ok(response)
     }
 
@@ -1282,9 +1341,14 @@ impl LinuxSandboxExecutor {
         write_request(&mut stdin, request).await?;
         drop(stdin);
         let timeout = request.capabilities.timeout_ms;
-        let response = tokio::time::timeout(Duration::from_millis(timeout), read_response(&mut stdout, request))
-            .await
-            .map_err(|_| "sandbox worker timed out".to_owned())??;
+        let response = match tokio::time::timeout(Duration::from_millis(timeout), read_response(&mut stdout, request)).await {
+            Ok(response) => response?,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err("sandbox worker timed out".to_owned());
+            }
+        };
         let status = child.wait().await.map_err(|error| format!("cannot reap sandbox worker: {error}"))?;
         if !status.success() {
             return Err(format!("sandbox worker exited with status {status}"));
