@@ -281,7 +281,7 @@ pub(super) async fn workspace_mcp_status_in_daemon(
     #[cfg(not(target_os = "linux"))]
     let resource_limits: Vec<serde_json::Value> = Vec::new();
     #[cfg(target_os = "linux")]
-    let hardlink_status = crate::worker_sandbox::first_workspace_hardlink(&runtime.cwd);
+    let hardlink_status = zij_sandbox::worker_sandbox::first_workspace_hardlink(&runtime.cwd);
     #[cfg(target_os = "linux")]
     let warnings = mcp_servers
         .iter()

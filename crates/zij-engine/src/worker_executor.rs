@@ -5,17 +5,6 @@
 //! executor.
 
 use crate::egress_broker::{self, ExecutionGrant};
-use crate::worker_sandbox::ToolExecutionRoute;
-use crate::worker_sandbox::admitted_worker_cwd;
-use crate::worker_sandbox::append_cleanup_failure;
-use crate::worker_sandbox::execution_route;
-use crate::worker_sandbox::{
-    BrokerSocket, CgroupLease, GatedWorker, VerifiedBubblewrap, VerifiedWorker, WorkerLimits,
-    WorkspaceGrant, bubblewrap_arguments, bubblewrap_browser_brokered_arguments,
-    bubblewrap_browser_direct_arguments, bubblewrap_checkpoint_arguments,
-    bubblewrap_git_status_arguments, bubblewrap_mcp_arguments, bubblewrap_shell_job_arguments,
-    spawn_gated, unsandboxed_worker_arguments,
-};
 use futures_util::future::BoxFuture;
 use neurust_core::error::Error;
 use neurust_core::sandbox::{
@@ -41,6 +30,17 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::UnixListener;
 use tokio::task::JoinSet;
+use zij_sandbox::worker_sandbox::ToolExecutionRoute;
+use zij_sandbox::worker_sandbox::admitted_worker_cwd;
+use zij_sandbox::worker_sandbox::append_cleanup_failure;
+use zij_sandbox::worker_sandbox::execution_route;
+use zij_sandbox::worker_sandbox::{
+    BrokerSocket, CgroupLease, GatedWorker, VerifiedBubblewrap, VerifiedWorker, WorkerLimits,
+    WorkspaceGrant, bubblewrap_arguments, bubblewrap_browser_brokered_arguments,
+    bubblewrap_browser_direct_arguments, bubblewrap_checkpoint_arguments,
+    bubblewrap_git_status_arguments, bubblewrap_mcp_arguments, bubblewrap_shell_job_arguments,
+    spawn_gated, unsandboxed_worker_arguments,
+};
 
 pub(crate) struct LinuxSandboxExecutor {
     bubblewrap: tokio::sync::OnceCell<VerifiedBubblewrap>,
@@ -106,7 +106,7 @@ fn require_checkpoint_hardlink_approval(
     workspace_root: &Path,
     approved_paths: &[String],
 ) -> Result<(), String> {
-    let hardlinks = crate::worker_sandbox::workspace_hardlinks(workspace_root)?
+    let hardlinks = zij_sandbox::worker_sandbox::workspace_hardlinks(workspace_root)?
         .into_iter()
         .map(|path| {
             path.into_os_string().into_string().map_err(|_| {
@@ -264,7 +264,8 @@ impl LinuxSandboxExecutor {
             request.capabilities.workspace,
             WorkspaceAccess::ReadWrite | WorkspaceAccess::TargetWrite
         ) && !request.capabilities.allow_hardlink_writes
-            && let Some(path) = crate::worker_sandbox::first_workspace_hardlink(&workspace_root)?
+            && let Some(path) =
+                zij_sandbox::worker_sandbox::first_workspace_hardlink(&workspace_root)?
         {
             return Err(format!(
                 "user-owned worker write is blocked because `{}` has multiple hard links",
@@ -370,7 +371,7 @@ impl LinuxSandboxExecutor {
         if write_operation {
             require_checkpoint_hardlink_approval(&workspace_root, &approvals.hardlink_paths)?;
         }
-        let git = crate::worker_sandbox::find_executable("git")?
+        let git = zij_sandbox::worker_sandbox::find_executable("git")?
             .canonicalize()
             .map_err(|error| format!("cannot resolve Git executable: {error}"))?;
         let access = if matches!(&operation, zij_protocol::checkpoints::Operation::List { .. }) {
@@ -509,7 +510,7 @@ impl LinuxSandboxExecutor {
         working_directory: &Path,
     ) -> Option<String> {
         const OUTPUT_LIMIT: usize = 1024 * 1024;
-        let git = crate::worker_sandbox::find_executable("git").ok()?.canonicalize().ok()?;
+        let git = zij_sandbox::worker_sandbox::find_executable("git").ok()?.canonicalize().ok()?;
         let workspace_root = workspace_root.canonicalize().ok()?;
         let working_directory = working_directory.canonicalize().ok()?;
         let relative = working_directory.strip_prefix(&workspace_root).ok()?;
@@ -813,7 +814,7 @@ impl LinuxSandboxExecutor {
         input: Value,
         capabilities: ToolExecutionCapabilities,
     ) -> Result<ToolOutput, String> {
-        crate::worker_sandbox::verify_hardlink_write_snapshot(
+        zij_sandbox::worker_sandbox::verify_hardlink_write_snapshot(
             tool.as_ref(),
             context,
             &input,
@@ -906,7 +907,7 @@ impl LinuxSandboxExecutor {
             return Ok(output);
         }
         drop(workspace);
-        crate::worker_sandbox::verify_hardlink_write_snapshot(
+        zij_sandbox::worker_sandbox::verify_hardlink_write_snapshot(
             tool.as_ref(),
             context,
             &request.input,
@@ -1386,7 +1387,7 @@ impl LinuxSandboxExecutor {
                 bubblewrap_shell_job_arguments(bwrap, &worker, &workspace, &broker)?
             };
         let cgroup = CgroupLease::create(limits, &zij_config::paths::state_dir())?;
-        crate::worker_sandbox::verify_hardlink_write_snapshot(
+        zij_sandbox::worker_sandbox::verify_hardlink_write_snapshot(
             tool.as_ref(),
             context,
             &input,
@@ -1678,7 +1679,7 @@ async fn start_mcp_transport(
     let workspace_root = workspace_root
         .canonicalize()
         .map_err(|error| format!("cannot resolve MCP workspace: {error}"))?;
-    if let Some(path) = crate::worker_sandbox::first_workspace_hardlink(&workspace_root)? {
+    if let Some(path) = zij_sandbox::worker_sandbox::first_workspace_hardlink(&workspace_root)? {
         if !allow_hardlink_writes {
             return Err(format!(
                 "MCP server write access is blocked because `{}` has multiple hard links; set allow_hardlink_writes = true in this server's MCP config to accept the risk",
@@ -2230,7 +2231,7 @@ impl LinuxSandboxBackend<'_> {
                     return Err("sandbox MCP launch identity, resources, or entrypoint is invalid"
                         .to_owned());
                 }
-                crate::worker_sandbox::validate_mcp_namespace_paths(server)?;
+                zij_sandbox::worker_sandbox::validate_mcp_namespace_paths(server)?;
                 (server.server_id.clone(), format!("mcp_{}", server.server_id))
             }
         };

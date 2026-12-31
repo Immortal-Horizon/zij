@@ -5,13 +5,6 @@
 //! permissions, and discovered agent assets. Frontend workspace state lives in
 //! `zij-client` and communicates with the daemon through IPC.
 
-#[cfg(all(
-    not(target_os = "linux"),
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(windows)
-))]
-use crate::worker_sandbox::{ToolExecutionRoute, execution_route};
 use futures_util::future::BoxFuture;
 use neurust_core::bus::Bus;
 use neurust_core::bus::Event as BusEvent;
@@ -39,6 +32,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 use zij_config::config_model::ConfigWalk;
+#[cfg(all(
+    not(target_os = "linux"),
+    not(target_os = "freebsd"),
+    not(target_os = "openbsd"),
+    not(windows)
+))]
+use zij_sandbox::worker_sandbox::{ToolExecutionRoute, execution_route};
 use zij_tools::search::consent::ConsentGate;
 
 fn wire_shell_completion_notifications(

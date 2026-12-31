@@ -350,9 +350,10 @@ pub(super) async fn serve_owned(exit_on_stdin_close: bool) -> Result<(), String>
     let _daemon_lock = acquire_daemon_lock(parent)?;
     #[cfg(target_os = "linux")]
     {
-        let recovered =
-            crate::worker_sandbox::recover_orphaned_worker_cgroups(&zij_config::paths::state_dir())
-                .await?;
+        let recovered = zij_sandbox::worker_sandbox::recover_orphaned_worker_cgroups(
+            &zij_config::paths::state_dir(),
+        )
+        .await?;
         if recovered > 0 {
             tracing::warn!(
                 target: "zij::sandbox",
@@ -539,9 +540,10 @@ pub(super) async fn serve_system() -> Result<(), String> {
     let registry = Arc::new(super::user_host::UserHostRegistry::new(state_root));
     #[cfg(target_os = "linux")]
     {
-        let recovered =
-            crate::worker_sandbox::recover_orphaned_worker_cgroups(&zij_config::paths::state_dir())
-                .await?;
+        let recovered = zij_sandbox::worker_sandbox::recover_orphaned_worker_cgroups(
+            &zij_config::paths::state_dir(),
+        )
+        .await?;
         if recovered > 0 {
             tracing::warn!(target: "zij::sandbox", count = recovered, "stopped worker cgroups left by a previous daemon run");
         }

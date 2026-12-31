@@ -1,7 +1,6 @@
 //! Windows AppContainer executor for workspace tools whose filesystem access
 //! is provided through the daemon-owned `WorkspaceFs` broker.
 
-use crate::worker_sandbox::{ToolExecutionRoute, execution_route};
 use futures_util::future::BoxFuture;
 use neurust_core::error::Error;
 use neurust_core::sandbox::{
@@ -20,6 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
+use zij_sandbox::worker_sandbox::{ToolExecutionRoute, execution_route};
 
 const BACKEND_ID: &str = "windows.appcontainer-workspace-broker";
 const SUPPORTED_WORKERS: &[&str] = &[
@@ -129,7 +129,7 @@ impl ToolExecutor for WindowsSandboxExecutor {
                 ));
             }
 
-            crate::worker_sandbox::verify_hardlink_write_snapshot(
+            zij_sandbox::worker_sandbox::verify_hardlink_write_snapshot(
                 tool.as_ref(),
                 context,
                 &input,

@@ -52,7 +52,6 @@ pub use windows_executor::WindowsSandboxExecutor;
 pub use zij_sandbox_windows::windows_worker;
 #[cfg(target_os = "linux")]
 mod worker_executor;
-pub mod worker_sandbox;
 #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
 pub use zij_sandbox_bsd::BsdWorkerRuntimeHost;
 #[cfg(target_os = "linux")]
