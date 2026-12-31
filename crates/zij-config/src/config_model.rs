@@ -1464,6 +1464,42 @@ fn collect_enabled_extension_assets(
     Ok(by_id.into_values().flatten().collect())
 }
 
+/// Returns sandbox layer declarations from enabled extensions. Bundle mounts
+/// are still validated as relative paths by the extension loader; host grants
+/// remain requests and are intentionally not materialized here.
+pub fn enabled_extension_sandbox_layers(
+    identity: &neurust_core::Identity,
+    workspace: &Path,
+) -> Result<Vec<(String, PathBuf, crate::extensions::ExtensionSandboxLayer)>, String> {
+    let workspace_root = workspace
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve workspace {}: {error}", workspace.display()))?;
+    let stores = [
+        identity.paths().data_dir.join("extensions"),
+        workspace_root.join(".zij").join("extensions"),
+    ];
+    let mut selected = BTreeMap::new();
+    for store in stores {
+        for installed in crate::extensions::list_installed(&store)? {
+            if !installed.enabled
+                || !installed
+                    .enabled_resources
+                    .contains(&crate::extensions::ExtensionResourceKind::SandboxLayers)
+            {
+                continue;
+            }
+            let bundle = crate::extensions::validate_directory(&installed.path)?;
+            selected.insert(installed.id, (bundle.root, bundle.manifest.sandbox_layers));
+        }
+    }
+    Ok(selected
+        .into_iter()
+        .flat_map(|(id, (root, layers))| {
+            layers.into_iter().map(move |layer| (id.clone(), root.clone(), layer))
+        })
+        .collect())
+}
+
 #[derive(Clone, Copy)]
 enum BundleAssetKind {
     Agent,

@@ -539,6 +539,39 @@ impl Runtime {
                 .collect();
             composer = composer.with_layer(zij_sandbox::TopicalGrantLayer { grants });
         }
+        for (bundle_id, bundle_root, layer) in
+            zij_config::config_model::enabled_extension_sandbox_layers(&identity, &cwd)?
+        {
+            let layer_id = format!("extension:{bundle_id}:{}", layer.name);
+            let mounts = layer
+                .mounts
+                .into_iter()
+                .map(|mount| {
+                    zij_sandbox::MountSpec::host_bind(
+                        bundle_root.join(mount.bundle_path),
+                        mount.guest_path,
+                        zij_sandbox::MountAccess::ReadOnly,
+                        layer_id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let env = layer
+                .env
+                .into_iter()
+                .map(|(key, value)| zij_sandbox::EnvDirective {
+                    key,
+                    value: value.value,
+                    sandbox_only: value.sandbox_only,
+                    origin: layer_id.clone(),
+                })
+                .collect();
+            composer = composer.with_layer(zij_sandbox::DeclarativeLayer {
+                id: layer_id,
+                stage: zij_sandbox::LayerStage::Extension,
+                mounts,
+                env,
+            });
+        }
         composer = composer.with_layer(zij_sandbox::PolicyCeilingLayer {
             max_memory_bytes: sandbox_config.memory_mb.map(|mb| mb * 1024 * 1024),
             max_process_count: sandbox_config.pids,
