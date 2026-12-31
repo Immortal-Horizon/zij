@@ -19,9 +19,7 @@ use neurust_core::tool::worker::{
     WorkspaceAccess,
 };
 #[cfg(target_os = "linux")]
-use neurust_worker::{
-    ScopedSocks5Proxy, read_mcp_request_or_eof, start_scoped_socks5_proxy, write_mcp_response,
-};
+use neurust_worker::{read_mcp_request_or_eof, write_mcp_response};
 use neurust_worker::{read_request_or_eof, write_response};
 use std::sync::Arc;
 
@@ -55,14 +53,8 @@ pub trait WorkerBrokerConnector: Send + Sync {
     fn connect<'a>(&'a self) -> BoxFuture<'a, Result<BoxedWorkerBrokerIo, String>>;
 }
 
-/// Host setup needed before a worker connects to its private local broker.
-///
-/// Hosts that need namespace-local setup (for example, enabling loopback in a
-/// fresh Linux network namespace) provide it here. The SDK does not assume a
-/// particular operating system or sandbox implementation.
+/// Host-specific filesystem paths and capability adapters for a worker.
 pub trait WorkerRuntimeHost: Send + Sync {
-    fn prepare_broker_network(&self) -> Result<(), String>;
-
     /// Open the workspace capability for this call when the host owns the
     /// filesystem boundary (for example, a brokered filesystem on a platform
     /// without inherited directory descriptors). The returned implementation
@@ -103,13 +95,6 @@ pub trait WorkerRuntimeHost: Send + Sync {
     fn use_direct_workspace_paths(&self) -> bool {
         false
     }
-
-    /// Return true when the worker shares the host network namespace and the
-    /// host owns any network policy. Direct networking deliberately bypasses
-    /// the legacy daemon egress proxy.
-    fn use_direct_network(&self) -> bool {
-        false
-    }
 }
 
 /// Complete, per-call scope for a host-provided workspace filesystem.
@@ -133,14 +118,10 @@ pub struct WorkspaceFsRequest {
     pub allow_hardlink_writes: bool,
 }
 
-/// Runtime host for environments where local broker connectivity needs no setup.
+/// Runtime host for direct host-network execution.
 pub struct NoopWorkerRuntimeHost;
 
-impl WorkerRuntimeHost for NoopWorkerRuntimeHost {
-    fn prepare_broker_network(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
+impl WorkerRuntimeHost for NoopWorkerRuntimeHost {}
 
 struct UnavailableWorkerBrokerConnector;
 
@@ -1355,10 +1336,6 @@ mod tests {
     }
 
     impl WorkerRuntimeHost for ExplicitRuntimePaths {
-        fn prepare_broker_network(&self) -> Result<(), String> {
-            Ok(())
-        }
-
         fn open_workspace_filesystem(
             &self,
             request: &WorkspaceFsRequest,
@@ -1440,10 +1417,6 @@ mod tests {
         }
 
         impl WorkerRuntimeHost for RuntimePaths {
-            fn prepare_broker_network(&self) -> Result<(), String> {
-                Ok(())
-            }
-
             fn worker_workspace_root(&self) -> Option<std::path::PathBuf> {
                 Some(self.workspace.clone())
             }
@@ -1486,10 +1459,6 @@ mod tests {
         }
 
         impl WorkerRuntimeHost for RuntimePaths {
-            fn prepare_broker_network(&self) -> Result<(), String> {
-                Ok(())
-            }
-
             fn worker_workspace_root(&self) -> Option<std::path::PathBuf> {
                 Some(self.workspace.clone())
             }
@@ -1712,11 +1681,7 @@ mod tests {
 
     struct RejectBrokerNetworkSetup;
 
-    impl WorkerRuntimeHost for RejectBrokerNetworkSetup {
-        fn prepare_broker_network(&self) -> Result<(), String> {
-            Err("host setup probe".into())
-        }
-    }
+    impl WorkerRuntimeHost for RejectBrokerNetworkSetup {}
 
     #[tokio::test]
     async fn direct_broker_webfetch_skips_worker_socket_setup() {

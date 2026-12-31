@@ -11,10 +11,6 @@ pub struct LinuxWorkerRuntimeHost;
 
 #[cfg(target_os = "linux")]
 impl zij_tools::worker_runtime::WorkerRuntimeHost for LinuxWorkerRuntimeHost {
-    fn prepare_broker_network(&self) -> Result<(), String> {
-        Ok(())
-    }
-
     fn worker_workspace_root(&self) -> Option<PathBuf> {
         Some(
             std::env::var_os("NEURUST_WORKSPACE_ROOT")
@@ -24,10 +20,6 @@ impl zij_tools::worker_runtime::WorkerRuntimeHost for LinuxWorkerRuntimeHost {
     }
 
     fn use_direct_workspace_paths(&self) -> bool {
-        true
-    }
-
-    fn use_direct_network(&self) -> bool {
         true
     }
 }

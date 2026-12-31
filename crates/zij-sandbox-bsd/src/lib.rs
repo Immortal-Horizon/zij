@@ -9,10 +9,6 @@
 pub struct BsdWorkerRuntimeHost;
 
 impl zij_tools::worker_runtime::WorkerRuntimeHost for BsdWorkerRuntimeHost {
-    fn prepare_broker_network(&self) -> Result<(), String> {
-        Err("Zij Agent's BSD worker profiles do not provide brokered egress".into())
-    }
-
     fn worker_workspace_root(&self) -> Option<std::path::PathBuf> {
         Some(std::path::PathBuf::from("/workspace"))
     }

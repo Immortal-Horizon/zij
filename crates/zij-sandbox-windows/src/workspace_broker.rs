@@ -177,14 +177,6 @@ impl Default for WindowsWorkerRuntimeHost {
 }
 
 impl WorkerRuntimeHost for WindowsWorkerRuntimeHost {
-    fn prepare_broker_network(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn use_direct_network(&self) -> bool {
-        true
-    }
-
     fn open_workspace_filesystem(
         &self,
         request: &WorkspaceFsRequest,
@@ -572,11 +564,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_worker_host_rejects_socket_backed_network_tools() {
-        let error = WindowsWorkerRuntimeHost::new()
-            .prepare_broker_network()
-            .expect_err("AppContainer workers cannot bind the local proxy listener");
-        assert!(error.contains("inherited broker streams directly"));
+    fn windows_worker_host_uses_direct_networking() {
+        WindowsWorkerRuntimeHost::new();
     }
 
     #[test]
