@@ -178,9 +178,11 @@ impl Default for WindowsWorkerRuntimeHost {
 
 impl WorkerRuntimeHost for WindowsWorkerRuntimeHost {
     fn prepare_broker_network(&self) -> Result<(), String> {
-        Err(
-            "Windows AppContainer blocks worker-created TCP listeners; socket-based worker network tools remain disabled until they use inherited broker streams directly".into(),
-        )
+        Ok(())
+    }
+
+    fn use_direct_network(&self) -> bool {
+        true
     }
 
     fn open_workspace_filesystem(

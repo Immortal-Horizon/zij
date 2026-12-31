@@ -4,12 +4,6 @@
 //! host for Zij Agent's portable sandbox service.
 
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
-pub mod backend;
-#[cfg(target_os = "linux")]
-pub use backend::*;
-
-#[cfg(target_os = "linux")]
 mod synthetic_root;
 #[cfg(target_os = "linux")]
 pub use synthetic_root::{LinuxNsBackend, default_registry};
@@ -20,9 +14,6 @@ mod runtime;
 
 #[cfg(target_os = "linux")]
 pub use runtime::LinuxWorkerRuntimeHost;
-
-/// Fixed broker socket path inside Linux worker network namespaces.
-pub const WORKER_BROKER_SOCKET: &str = "/run/agent/broker.sock";
 
 /// Directory where Linux workers receive approved executable descriptors.
 pub const EXECUTABLES_DIRECTORY: &str = "/run/agent/executables";
