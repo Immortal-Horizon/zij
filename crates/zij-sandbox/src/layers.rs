@@ -151,6 +151,10 @@ impl SandboxComposer {
     pub fn push_layer(&mut self, layer: impl SandboxLayer + 'static) {
         self.layers.push(Arc::new(layer));
     }
+
+    pub fn push_shared_layer(&mut self, layer: Arc<dyn SandboxLayer>) {
+        self.layers.push(layer);
+    }
     pub fn resolve(
         &self,
         spec: SandboxSpec,
@@ -229,9 +233,12 @@ impl SandboxLayer for WorkspaceLayer {
     }
     fn apply(
         &self,
-        _ctx: &ComposeContext,
+        ctx: &ComposeContext,
         builder: &mut SandboxPlanBuilder,
     ) -> Result<(), SandboxError> {
+        if !ctx.spec.mount_workspace {
+            return Ok(());
+        }
         if self.roots.is_empty() {
             return Err(SandboxError::Invalid("workspace layer requires at least one root".into()));
         }
@@ -520,6 +527,20 @@ mod tests {
             plan.path_mapper.to_guest(&root.join("src/main.rs")),
             Some(PathBuf::from("/workspace/src/main.rs"))
         );
+    }
+
+    #[test]
+    fn workspace_layer_can_be_disabled_for_workspace_free_workers() {
+        let plan = SandboxComposer::new()
+            .with_layer(WorkspaceLayer::new("/tmp/project", MountAccess::ReadWrite))
+            .with_layer(BrowserLayer::default())
+            .resolve(
+                SandboxSpec { mount_workspace: false, ..SandboxSpec::new("/bin/sh", "/tmp") },
+                "linux-ns",
+            )
+            .unwrap();
+        assert!(!plan.mounts.iter().any(|mount| mount.target == Path::new("/workspace")));
+        assert!(plan.mounts.iter().any(|mount| mount.target == Path::new("/dev/shm")));
     }
     #[test]
     fn conflicting_same_target_is_rejected() {

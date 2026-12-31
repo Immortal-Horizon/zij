@@ -45,7 +45,8 @@ impl SandboxRunner {
     }
 
     pub fn plan(&self, spec: SandboxSpec) -> Result<SandboxPlan, SandboxError> {
-        self.composer.resolve(self.apply_defaults(spec), self.backend_name.clone())
+        let backend_name = self.selected_backend_name(spec.mode);
+        self.composer.resolve(self.apply_defaults(spec), backend_name)
     }
 
     /// Resolve a tool-specific plan by adding a declarative layer to the
@@ -56,10 +57,8 @@ impl SandboxRunner {
         spec: SandboxSpec,
         layer: impl zij_sandbox::SandboxLayer + 'static,
     ) -> Result<SandboxPlan, SandboxError> {
-        self.composer
-            .clone()
-            .with_layer(layer)
-            .resolve(self.apply_defaults(spec), self.backend_name.clone())
+        let backend_name = self.selected_backend_name(spec.mode);
+        self.composer.clone().with_layer(layer).resolve(self.apply_defaults(spec), backend_name)
     }
 
     pub fn capabilities(&self) -> Result<BackendCapabilities, SandboxError> {
@@ -79,10 +78,54 @@ impl SandboxRunner {
         stdio: StdioConfig,
     ) -> Result<(SandboxPlan, SandboxedChild), SandboxError> {
         let plan = self.plan(spec)?;
-        let backend = self.registry.get(&self.backend_name).ok_or_else(|| {
+        let backend = self.registry.get(&plan.backend_name).ok_or_else(|| {
             SandboxError::BackendUnavailable(format!(
                 "sandbox backend `{}` is not registered",
-                self.backend_name
+                plan.backend_name
+            ))
+        })?;
+        backend.validate(&plan)?;
+        let child = backend.spawn(&plan, stdio)?;
+        Ok((plan, child))
+    }
+
+    /// Resolve and spawn a process with one tool-specific layer. This is the
+    /// common entry point for workers whose filesystem profile differs from
+    /// the session's ordinary workspace profile (for example, the browser).
+    pub fn spawn_with_layer(
+        &self,
+        spec: SandboxSpec,
+        layer: impl zij_sandbox::SandboxLayer + 'static,
+        stdio: StdioConfig,
+    ) -> Result<(SandboxPlan, SandboxedChild), SandboxError> {
+        let plan = self.plan_with_layer(spec, layer)?;
+        let backend = self.registry.get(&plan.backend_name).ok_or_else(|| {
+            SandboxError::BackendUnavailable(format!(
+                "sandbox backend `{}` is not registered",
+                plan.backend_name
+            ))
+        })?;
+        backend.validate(&plan)?;
+        let child = backend.spawn(&plan, stdio)?;
+        Ok((plan, child))
+    }
+
+    pub fn spawn_with_layers(
+        &self,
+        spec: SandboxSpec,
+        layers: Vec<Box<dyn zij_sandbox::SandboxLayer>>,
+        stdio: StdioConfig,
+    ) -> Result<(SandboxPlan, SandboxedChild), SandboxError> {
+        let mut composer = self.composer.clone();
+        for layer in layers {
+            composer.push_shared_layer(Arc::from(layer));
+        }
+        let backend_name = self.selected_backend_name(spec.mode);
+        let plan = composer.resolve(self.apply_defaults(spec), backend_name.clone())?;
+        let backend = self.registry.get(&backend_name).ok_or_else(|| {
+            SandboxError::BackendUnavailable(format!(
+                "sandbox backend `{}` is not registered",
+                backend_name
             ))
         })?;
         backend.validate(&plan)?;
@@ -108,6 +151,10 @@ impl SandboxRunner {
             spec.limits.output_bytes = self.default_limits.output_bytes;
         }
         spec
+    }
+
+    fn selected_backend_name(&self, mode: SandboxMode) -> String {
+        if mode == SandboxMode::Off { "noop".to_owned() } else { self.backend_name.clone() }
     }
 }
 
@@ -205,5 +252,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(explicit.limits.memory_bytes, Some(128 * 1024 * 1024));
+    }
+
+    #[test]
+    fn off_plan_uses_noop_even_when_runner_was_configured_for_enforce() {
+        let runner =
+            SandboxRunner::new(SandboxMode::Enforce, Some("noop"), SandboxComposer::new()).unwrap();
+        let plan = runner
+            .plan(SandboxSpec { mode: SandboxMode::Off, ..SandboxSpec::new("/bin/sh", "/") })
+            .unwrap();
+        assert_eq!(plan.backend_name, "noop");
     }
 }

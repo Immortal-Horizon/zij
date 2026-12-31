@@ -106,6 +106,11 @@ pub struct SandboxSpec {
     pub env: Vec<EnvDirective>,
     #[serde(default)]
     pub workspace_roots: Vec<PathBuf>,
+    /// Whether the shared workspace layer should expose the configured
+    /// workspace to this process. Browser and other workspace-free workers
+    /// explicitly disable this while retaining the common base composition.
+    #[serde(default = "default_workspace_mount")]
+    pub mount_workspace: bool,
     #[serde(default)]
     pub topical_grants: Vec<TopicalGrant>,
     #[serde(default)]
@@ -123,11 +128,16 @@ impl SandboxSpec {
             workdir: workdir.into(),
             env: Vec::new(),
             workspace_roots: Vec::new(),
+            mount_workspace: true,
             topical_grants: Vec::new(),
             layer_names: Vec::new(),
             limits: ResourceLimits::default(),
         }
     }
+}
+
+fn default_workspace_mount() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

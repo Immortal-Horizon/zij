@@ -857,6 +857,9 @@ impl LinuxSandboxExecutor {
                 )
                 .await;
         }
+        if request.tool.id == zij_tools::tool::browser::WORKER_ID {
+            return self.execute_browser_with_runner(request).await;
+        }
         let formatter_config = if matches!(
             request.tool.id.as_str(),
             zij_tools::worker::WRITE | zij_tools::worker::EDIT | zij_tools::worker::PATCH
@@ -983,6 +986,89 @@ impl LinuxSandboxExecutor {
             deadline,
         })
         .await
+    }
+
+    /// Browser workers use the composable runner directly. They deliberately
+    /// receive no workspace mount, while the browser layer still supplies its
+    /// private profile and shared-memory requirements. Network remains the
+    /// host's direct network namespace by design.
+    async fn execute_browser_with_runner(
+        &self,
+        request: WorkerRequest,
+    ) -> Result<ToolOutput, String> {
+        let runner = self
+            .sandbox_runner
+            .as_ref()
+            .ok_or_else(|| "browser sandbox runner is not configured".to_owned())?;
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("cannot resolve Zij Agent executable: {error}"))?;
+        let mode = request.capabilities.sandbox_mode;
+        let workdir = if mode == neurust_core::permission::SandboxMode::Off {
+            std::env::current_dir()
+                .map_err(|error| format!("cannot resolve browser cwd: {error}"))?
+        } else {
+            PathBuf::from("/tmp/browser-profile")
+        };
+        let sandbox_mode = if mode == neurust_core::permission::SandboxMode::Off {
+            zij_sandbox::SandboxMode::Off
+        } else {
+            zij_sandbox::SandboxMode::Enforce
+        };
+        let limits = zij_sandbox::ResourceLimits {
+            memory_bytes: Some(request.capabilities.memory_bytes),
+            process_count: Some(request.capabilities.process_count),
+            timeout: Some(Duration::from_millis(request.capabilities.timeout_ms)),
+            output_bytes: Some(request.capabilities.output_bytes as usize),
+        };
+        let spec = zij_sandbox::SandboxSpec {
+            mode: sandbox_mode,
+            program: executable.clone(),
+            args: vec!["__browser_worker".to_owned()],
+            workdir,
+            workspace_roots: Vec::new(),
+            mount_workspace: false,
+            topical_grants: Vec::new(),
+            limits,
+            ..zij_sandbox::SandboxSpec::new(executable.clone(), "/tmp")
+        };
+        let executable_mount = zij_sandbox::DeclarativeLayer {
+            id: "browser-executable".to_owned(),
+            stage: zij_sandbox::LayerStage::Tool,
+            mounts: vec![zij_sandbox::MountSpec::host_bind(
+                &executable,
+                executable.clone(),
+                zij_sandbox::MountAccess::ReadOnly,
+                "browser-executable",
+            )],
+            env: Vec::new(),
+        };
+        let (_, child) = runner
+            .spawn_with_layers(
+                spec,
+                vec![Box::new(zij_sandbox::BrowserLayer::default()), Box::new(executable_mount)],
+                zij_sandbox::StdioConfig::Capture,
+            )
+            .map_err(|error| error.to_string())?;
+        let mut child = tokio::process::Child::from_std(child.into_inner())
+            .map_err(|error| format!("cannot adopt browser worker: {error}"))?;
+        let mut stdin =
+            child.stdin.take().ok_or_else(|| "browser worker stdin was not created".to_owned())?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "browser worker stdout was not created".to_owned())?;
+        write_request(&mut stdin, &request).await?;
+        drop(stdin);
+        let response = read_response(&mut stdout, &request).await?;
+        let status =
+            child.wait().await.map_err(|error| format!("cannot reap browser worker: {error}"))?;
+        if !status.success() {
+            return Err(format!("browser worker exited with status {status}"));
+        }
+        match response.outcome {
+            WorkerOutcome::Completed { output } => Ok(output),
+            WorkerOutcome::Failed { kind, message } => Err(format!("{kind:?}: {message}")),
+        }
     }
 
     async fn format_after_write(
@@ -2725,12 +2811,6 @@ impl ToolExecutor for LinuxSandboxExecutor {
                     return Err(Error::tool(
                         tool.name(),
                         "has no verified isolated worker contract",
-                    ));
-                }
-                ToolExecutionRoute::ContainerService => {
-                    return Err(Error::tool(
-                        tool.name(),
-                        "container execution is unavailable while the composable sandbox backend is active",
                     ));
                 }
                 ToolExecutionRoute::Worker => {}
