@@ -2368,6 +2368,10 @@ fn neurust_config_projection(config: &TomlValue) -> TomlValue {
     let mut projected = config.clone();
     if let Some(table) = projected.as_table_mut() {
         table.remove("security");
+        // Sandbox execution policy is Zij-owned and must not be handed to
+        // Neurust's host-neutral decoder. It remains in `ConfigWalk::tree`
+        // for the daemon's sandbox composer.
+        table.remove("sandbox");
     }
     if let Some(providers) = projected.get_mut("provider").and_then(TomlValue::as_table_mut) {
         for (_, provider) in providers.iter_mut() {

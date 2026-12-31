@@ -889,13 +889,15 @@ fn validated_external_mount_path(path: &Path) -> Result<PathBuf, String> {
 pub enum ToolExecutionRoute {
     Worker,
     DaemonService,
-    ContainerService,
     Reject,
 }
 
 pub fn execution_route(tool: &ToolRegistration, input: &serde_json::Value) -> ToolExecutionRoute {
     if tool.container_run_request(input).is_some() {
-        ToolExecutionRoute::ContainerService
+        // The former container route is intentionally retired. Keeping this
+        // as a rejected capability prevents a hidden fallback to an
+        // unverified runtime while the future backend remains on hold.
+        ToolExecutionRoute::Reject
     } else if tool.runs_in_daemon_for_input(input) {
         ToolExecutionRoute::DaemonService
     } else if tool.worker_spec().is_some() {

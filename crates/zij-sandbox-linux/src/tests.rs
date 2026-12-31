@@ -331,10 +331,10 @@ mod tests {
         assert_eq!(execution_route(&ordinary, &input), ToolExecutionRoute::Reject);
         assert_eq!(execution_route(&question, &input), ToolExecutionRoute::DaemonService);
         assert_eq!(execution_route(&worker, &input), ToolExecutionRoute::Worker);
-        assert_eq!(execution_route(&dual_contract, &input), ToolExecutionRoute::ContainerService);
+        assert_eq!(execution_route(&dual_contract, &input), ToolExecutionRoute::Reject);
         assert_eq!(
             execution_route(&dual_contract, &serde_json::json!({"daemonRead": true})),
-            ToolExecutionRoute::ContainerService
+            ToolExecutionRoute::Reject
         );
         assert_eq!(execution_route(&websearch, &input), ToolExecutionRoute::Worker);
         assert_eq!(
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn container_sandbox_tool_uses_a_distinct_runtime_service_route() {
+    fn retired_container_sandbox_tool_is_rejected_without_a_backend() {
         let sandbox = zij_tools::tool::registration(Arc::new(
             zij_tools::tool::sandbox::SandboxTool::default(),
         ));
@@ -367,7 +367,7 @@ mod tests {
         ] {
             assert_eq!(
                 execution_route(&sandbox, &input),
-                ToolExecutionRoute::ContainerService,
+                ToolExecutionRoute::Reject,
                 "container sandbox request must use its dedicated route: {input}"
             );
         }
@@ -1380,7 +1380,7 @@ wait"#
                 &worker,
                 &checkpoint_grant,
             )
-            .expect("network-isolated checkpoint command plan");
+            .expect("checkpoint command plan");
             let checkpoint_args = checkpoint_plan
                 .args
                 .iter()

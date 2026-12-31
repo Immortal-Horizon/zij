@@ -596,13 +596,13 @@ impl Runtime {
                 .map_err(|error| error.to_string())?
                 .with_default_limits(default_limits),
         );
-        // Container execution is intentionally held while the composable
-        // sandbox backend is rolled out. It is not advertised as a built-in
-        // capability until it has a dedicated backend and policy model.
+        // Container execution is intentionally retired while the composable
+        // sandbox backend is the only supported execution model. It is not
+        // advertised as a built-in capability and requests are rejected.
         tools.register(ToolEdit::Remove("sandbox"));
         tracing::warn!(
             target: "zij::sandbox",
-            "container-backed sandbox tool is disabled while the composable backend is active"
+            "container-backed sandbox tool is retired while the composable backend is active"
         );
 
         #[cfg(target_os = "linux")]
@@ -2000,12 +2000,6 @@ impl ToolExecutor for UnsupportedSandboxExecutor {
                     return tool.execute(context, input, _capabilities).await;
                 }
                 ToolExecutionRoute::Worker | ToolExecutionRoute::Reject => {}
-                ToolExecutionRoute::ContainerService => {
-                    return Err(Error::tool(
-                        tool.name(),
-                        "the verified container runtime service is unavailable on this platform",
-                    ));
-                }
             }
             Err(Error::tool(tool.name(), "verified worker sandbox is unavailable on this platform"))
         })

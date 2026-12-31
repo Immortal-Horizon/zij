@@ -1,9 +1,9 @@
 //! Verify that the runtime builds one configured tool set for every front end.
 //!
-//! The container-backed `sandbox` settings remain in the loaded config, but the
-//! tool is removed from the model-visible registry until its host has a
-//! verified executor route. The remaining tests check that supported tools
-//! receive their configured values.
+//! The retired container-backed `sandbox` settings remain in the loaded
+//! config, but the tool is rejected and removed from the model-visible
+//! registry. The remaining tests check that supported tools receive their
+//! configured values.
 
 use neurust_core::tool::ToolRegistration;
 use neurust_store::Store;
@@ -39,7 +39,7 @@ async fn both_front_ends_are_offered_the_same_tools() {
 formatter = true
 
 [sandbox]
-image = "python:3.12-slim"
+mode = "off"
 
 [extensions.zij.shell]
 path = "bash"
@@ -59,13 +59,13 @@ webfetch_timeout_ms = 5000"#;
     );
 }
 
-/// Keep the user's image setting, but do not advertise an unrouted tool.
+/// Keep sandboxing configuration separate from the retired container tool.
 #[tokio::test]
 async fn the_container_sandbox_is_not_offered_without_a_verified_route() {
     let runtime = runtime_for(
         FrontEnd::Terminal,
         r#"[sandbox]
-image = "python:3.12-slim""#,
+mode = "off""#,
     )
     .await;
 
@@ -73,7 +73,6 @@ image = "python:3.12-slim""#,
         runtime.tools.scope().get("sandbox").is_none(),
         "an unrouted host container launcher must not be advertised to the model"
     );
-    assert_eq!(runtime.config.sandbox.image, "python:3.12-slim");
 }
 
 /// Only hosts with a Zij Agent-owned browser worker route advertise the tool.

@@ -324,12 +324,6 @@ impl ToolExecutor for OpenBsdExecutor {
                     return tool.execute(context, input, capabilities).await;
                 }
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::Worker => {}
-                zij_sandbox::worker_sandbox::ToolExecutionRoute::ContainerService => {
-                    return Err(Error::tool(
-                        tool.name(),
-                        "container-backed execution is unavailable on the OpenBSD worker route",
-                    ));
-                }
                 zij_sandbox::worker_sandbox::ToolExecutionRoute::Reject => {
                     return Err(Error::tool(tool.name(), "has no isolated worker contract"));
                 }

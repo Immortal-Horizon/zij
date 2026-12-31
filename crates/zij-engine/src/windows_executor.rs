@@ -99,12 +99,6 @@ impl ToolExecutor for WindowsSandboxExecutor {
                     return tool.execute(context, input, capabilities).await;
                 }
                 ToolExecutionRoute::Worker => {}
-                ToolExecutionRoute::ContainerService => {
-                    return Err(Error::tool(
-                        tool.name(),
-                        "container execution is unavailable on the Windows worker backend",
-                    ));
-                }
                 ToolExecutionRoute::Reject => {
                     return Err(Error::tool(tool.name(), "has no isolated worker contract"));
                 }

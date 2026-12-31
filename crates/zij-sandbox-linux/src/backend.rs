@@ -1237,9 +1237,9 @@ pub fn validate_mcp_namespace_paths(server: &McpServerSpec) -> Result<(), String
     Ok(())
 }
 
-/// Build the fixed, network-isolated launcher for a single Git checkpoint
-/// operation. Checkpoint workers receive the minimum workspace access needed
-/// by their closed operation and never receive an egress broker.
+/// Build the fixed launcher for a single Git checkpoint operation. Checkpoint
+/// workers receive the minimum workspace access needed by their closed
+/// operation and never receive an egress broker.
 #[cfg(target_os = "linux")]
 pub fn bubblewrap_checkpoint_arguments(
     bwrap: &VerifiedBubblewrap,

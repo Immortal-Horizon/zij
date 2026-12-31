@@ -79,10 +79,10 @@ sudo loginctl enable-linger USERNAME
 ```
 
 The helper runs as that user and connects to the system daemon over its Unix
-socket. Its systemd unit delegates a cgroup subtree and permits the helper's
-broker to make only network connections authorized for an individual worker.
-Sandboxed workers themselves have no direct network access. The helper does
-not unlock the keyring. Keyring-backed provider operations fail closed while
+socket. Its systemd unit delegates a cgroup subtree for user-owned work. The
+sandbox backend gives workers direct host networking; network boundaries are
+therefore enforced by the host firewall or a user-selected OS network policy,
+not by a Zij egress proxy. The helper does not unlock the keyring. Keyring-backed provider operations fail closed while
 the helper is disconnected or the keyring is locked; they do not fall back to
 config-file secrets. Tasks that need those credentials cannot run successfully
 until the user's keyring is available. Users who need unattended tasks before
