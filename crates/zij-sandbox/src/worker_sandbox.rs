@@ -107,15 +107,6 @@ impl SensitiveWorkspaceMount {
     }
 }
 
-/// Validated paths for the container executor's direct workspace bind.
-#[derive(Clone)]
-pub struct ContainerWorkspacePlan {
-    pub root: PathBuf,
-    pub writable: bool,
-    pub external_mounts: Vec<(PathBuf, PathBuf)>,
-    pub secret_masks: Vec<PathBuf>,
-}
-
 /// Rescan every admitted write root before a worker starts and require the
 /// exact file identities captured during permission admission.
 pub fn verify_hardlink_write_snapshot(
@@ -531,44 +522,6 @@ impl WorkspaceGrant {
             _scratch_workspace: Some(scratch),
         };
         Ok((grant, target, bom, target_bytes))
-    }
-
-    pub fn container_plan(&self) -> Result<ContainerWorkspacePlan, String> {
-        let root = self
-            .root
-            .clone()
-            .ok_or_else(|| "container execution requires a workspace mount".to_owned())?;
-        let external_mounts = self
-            .external_files
-            .iter()
-            .map(|grant| (grant.source_path.clone(), grant.mount_path.clone()))
-            .collect();
-        let mut secret_masks: Vec<PathBuf> = self
-            .sensitive_files
-            .iter()
-            .filter(|secret| {
-                !self
-                    .approved_sensitive_paths
-                    .iter()
-                    .any(|approved| secret.path == Path::new("/workspace").join(approved))
-            })
-            .map(|secret| secret.path.clone())
-            .collect();
-        let workspace_secret_masks = secret_masks.clone();
-        for secret in &workspace_secret_masks {
-            for grant in &self.external_files {
-                let Ok(relative) = secret.strip_prefix(&grant.mount_path) else { continue };
-                secret_masks.push(grant.source_path.join(relative));
-            }
-        }
-        secret_masks.sort();
-        secret_masks.dedup();
-        Ok(ContainerWorkspacePlan {
-            root,
-            writable: self.access == WorkspaceAccess::ReadWrite,
-            external_mounts,
-            secret_masks,
-        })
     }
 
     pub fn with_checkpoint_git_dir(mut self, git_dir: Option<&Path>) -> Result<Self, String> {
