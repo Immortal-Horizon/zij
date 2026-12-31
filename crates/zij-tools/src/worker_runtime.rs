@@ -2,8 +2,7 @@
 //!
 //! This runtime deliberately builds a tiny context and a closed tool registry.
 //! It has no provider, store, permission manager, shell, workspace, or daemon
-//! client. Network access exists only through the per-execution SOCKS/HTTP
-//! broker bridges.
+//! client. Network access is direct within the selected operating-system sandbox.
 
 use crate::tool::{
     ZijToolDefinition, edit::EditTool, glob::GlobTool, grep::GrepTool, patch::PatchTool,
@@ -25,7 +24,6 @@ use neurust_worker::{
 };
 use neurust_worker::{read_request_or_eof, write_response};
 use std::sync::Arc;
-use tokio::net::TcpListener;
 
 #[cfg(unix)]
 use self::os_boundary::inherited_workspace_roots;
@@ -260,7 +258,6 @@ struct McpService {
     _child: tokio::process::Child,
     input: tokio::process::ChildStdin,
     output: tokio::io::BufReader<tokio::process::ChildStdout>,
-    proxy: Option<ScopedSocks5Proxy>,
 }
 
 #[cfg(target_os = "linux")]
@@ -297,20 +294,6 @@ impl McpService {
         use std::process::Stdio;
         use tokio::process::Command;
 
-        let proxy = if host.use_direct_network() {
-            None
-        } else {
-            host.prepare_broker_network()?;
-            let connector = Arc::clone(&broker);
-            Some(
-                start_scoped_socks5_proxy(move || {
-                    let connector = Arc::clone(&connector);
-                    async move { connector.connect().await }
-                })
-                .await?,
-            )
-        };
-
         let program = spec.command.first().ok_or("MCP server executable is missing")?;
         let mut command = Command::new(program);
         command
@@ -325,24 +308,12 @@ impl McpService {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        if let Some(proxy) = &proxy {
-            let http_proxy = format!("http://{}", proxy.http_address());
-            command
-                .env("ALL_PROXY", format!("socks5h://{}", proxy.address()))
-                .env("all_proxy", format!("socks5h://{}", proxy.address()))
-                .env("HTTP_PROXY", &http_proxy)
-                .env("http_proxy", &http_proxy)
-                .env("HTTPS_PROXY", &http_proxy)
-                .env("https_proxy", &http_proxy)
-                .env("NO_PROXY", "")
-                .env("no_proxy", "");
-        }
         let mut child = command
             .spawn()
             .map_err(|error| format!("cannot start sandboxed MCP server process: {error}"))?;
         let input = child.stdin.take().ok_or("MCP server stdin was not piped")?;
         let output = child.stdout.take().ok_or("MCP server stdout was not piped")?;
-        Ok(Self { spec, _child: child, input, output: tokio::io::BufReader::new(output), proxy })
+        Ok(Self { spec, _child: child, input, output: tokio::io::BufReader::new(output) })
     }
 }
 
@@ -356,17 +327,6 @@ async fn process_mcp_request(
     let scope = &request.call;
     let timeout_ms = scope.timeout_ms.min(service.spec.timeout_ms);
     let response_limit = (scope.output_bytes as usize).min(4 * 1024 * 1024);
-    if let Some(proxy) = &service.proxy {
-        let result = proxy
-            .set_scope(
-                (!scope.egress.is_empty()).then(|| scope.execution_id.clone()),
-                if scope.egress.is_empty() { 0 } else { scope.fence_generation },
-            )
-            .await;
-        if let Err(error) = result {
-            return McpRequestResult::Failed(error);
-        }
-    }
     let result = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), async {
         let notification = request.method.starts_with("notifications/");
         let mut frame = serde_json::Map::new();
@@ -408,9 +368,6 @@ async fn process_mcp_request(
         }
     })
     .await;
-    if let Some(proxy) = &service.proxy {
-        let _ = proxy.set_scope(None, 0).await;
-    }
     match result {
         Ok(Ok(result)) => McpRequestResult::Completed(result),
         Ok(Err(error)) => McpRequestResult::Failed(error),
@@ -492,8 +449,6 @@ pub async fn run_shell_job_stdio_with_broker_and_host(
     if request.capabilities.workspace != request.tool.workspace {
         return Err("shell job workspace rights do not match the worker contract".into());
     }
-    host.prepare_broker_network()?;
-    let proxy = start_egress_proxy(&request, broker).await?;
     let context = worker_context(&request, host.as_ref())?;
     let shell_tool: Arc<dyn ZijToolDefinition> = Arc::new(ShellTool::new(config.config.clone()));
     let shell_registration = crate::tool::registration(shell_tool);
@@ -548,12 +503,6 @@ pub async fn run_shell_job_stdio_with_broker_and_host(
     };
     let mut child = command
         .current_dir(cwd)
-        .env("ALL_PROXY", &proxy.proxy_url)
-        .env("all_proxy", &proxy.proxy_url)
-        .env("HTTP_PROXY", &proxy.proxy_url)
-        .env("http_proxy", &proxy.proxy_url)
-        .env("HTTPS_PROXY", &proxy.proxy_url)
-        .env("https_proxy", &proxy.proxy_url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -581,7 +530,6 @@ pub async fn run_shell_job_stdio_with_broker_and_host(
         .map_err(|error| format!("cannot wait for background shell command: {error}"))?;
     stdout_task.await.map_err(|error| error.to_string())??;
     stderr_task.await.map_err(|error| error.to_string())??;
-    proxy.abort();
     Ok(status.code().unwrap_or(1))
 }
 
@@ -673,7 +621,7 @@ pub async fn run_request_with_broker(
 
 async fn run_request_with_proxy(
     request: WorkerRequest,
-    broker: Arc<dyn WorkerBrokerConnector>,
+    _broker: Arc<dyn WorkerBrokerConnector>,
     host: Arc<dyn WorkerRuntimeHost>,
 ) -> WorkerResponse {
     let response = |outcome| WorkerResponse {
@@ -685,13 +633,6 @@ async fn run_request_with_proxy(
     };
 
     if let Err(error) = validate_builtin_worker_request(&request) {
-        return response(WorkerOutcome::Failed { kind: WorkerFailureKind::Setup, message: error });
-    }
-
-    let network_tool = request.tool.id == crate::worker::SHELL
-        && !request.capabilities.egress.is_empty()
-        && !host.use_direct_network();
-    if network_tool && let Err(error) = host.prepare_broker_network() {
         return response(WorkerOutcome::Failed { kind: WorkerFailureKind::Setup, message: error });
     }
 
@@ -747,25 +688,7 @@ async fn run_request_with_proxy(
         return response(WorkerOutcome::Completed { output });
     }
 
-    let mut call_proxy = None;
-    let proxy_url = if network_tool {
-        match start_egress_proxy(&request, Arc::clone(&broker)).await {
-            Ok(proxy) => {
-                let proxy_url = proxy.proxy_url.clone();
-                call_proxy = Some(proxy);
-                Some(proxy_url)
-            }
-            Err(error) => {
-                return response(WorkerOutcome::Failed {
-                    kind: WorkerFailureKind::Setup,
-                    message: error,
-                });
-            }
-        }
-    } else {
-        None
-    };
-
+    let proxy_url: Option<String> = None;
     let tool: Arc<dyn ZijToolDefinition> = match request.tool.id.as_str() {
         crate::worker::READ if request.tool.config.is_null() => Arc::new(ReadTool),
         crate::worker::GLOB if request.tool.config.is_null() => Arc::new(GlobTool),
@@ -822,14 +745,9 @@ async fn run_request_with_proxy(
         }
         crate::worker::WEBFETCH => {
             match parse_worker_config::<crate::worker::WebFetchConfig>(&request) {
-                Ok(config) => Arc::new(
-                    WebFetchTool::new(config.default_timeout_ms, config.user_agent)
-                        .with_worker_egress(
-                            Arc::clone(&broker),
-                            request.execution_id.clone(),
-                            request.fence_generation,
-                        ),
-                ),
+                Ok(config) => {
+                    Arc::new(WebFetchTool::new(config.default_timeout_ms, config.user_agent))
+                }
                 Err(error) => {
                     return response(WorkerOutcome::Failed {
                         kind: WorkerFailureKind::Setup,
@@ -841,12 +759,7 @@ async fn run_request_with_proxy(
         crate::worker::WEBSEARCH => {
             match parse_worker_config::<crate::worker::WebSearchWorkerConfig>(&request) {
                 Ok(config) => {
-                    let registry = crate::search::from_worker_config_with_egress(
-                        &config,
-                        Arc::clone(&broker),
-                        request.execution_id.clone(),
-                        request.fence_generation,
-                    );
+                    let registry = crate::search::from_worker_config(&config, "");
                     Arc::new(WebSearchTool::new(registry))
                 }
                 Err(error) => {
@@ -904,9 +817,6 @@ async fn run_request_with_proxy(
     ) {
         Ok(paths) => paths,
         Err(error) => {
-            if let Some(proxy) = call_proxy {
-                proxy.abort();
-            }
             return response(WorkerOutcome::Failed {
                 kind: WorkerFailureKind::Setup,
                 message: error,
@@ -914,9 +824,6 @@ async fn run_request_with_proxy(
         }
     };
     if !hardlinked.is_empty() && !request.capabilities.allow_hardlink_writes {
-        if let Some(proxy) = call_proxy {
-            proxy.abort();
-        }
         return response(WorkerOutcome::Failed {
             kind: WorkerFailureKind::Setup,
             message: format!(
@@ -930,10 +837,6 @@ async fn run_request_with_proxy(
         });
     }
     let result = tool_registration.tool().execute(&context, request.input.clone()).await;
-
-    if let Some(proxy) = call_proxy {
-        proxy.abort();
-    }
 
     match result {
         Ok(output) => response(WorkerOutcome::Completed { output }),
@@ -966,55 +869,6 @@ fn setup_failure(request: &WorkerRequest, message: &str) -> WorkerResponse {
             message: bounded_error(message.to_owned()),
         },
     }
-}
-
-struct EgressProxy {
-    proxy_url: String,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl EgressProxy {
-    fn abort(self) {
-        self.task.abort();
-    }
-}
-
-impl Drop for EgressProxy {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-async fn start_egress_proxy(
-    request: &WorkerRequest,
-    broker: Arc<dyn WorkerBrokerConnector>,
-) -> Result<EgressProxy, String> {
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|error| format!("cannot start private egress listener: {error}"))?;
-    let address = listener
-        .local_addr()
-        .map_err(|error| format!("cannot inspect private egress listener: {error}"))?;
-    let execution_id = request.execution_id.clone();
-    let fence_generation = request.fence_generation;
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((client, _)) = listener.accept().await else { break };
-            let execution_id = execution_id.clone();
-            let broker = Arc::clone(&broker);
-            tokio::spawn(async move {
-                let Ok(broker) = broker.connect().await else { return };
-                let _ = neurust_worker::serve_socks5_connection(
-                    client,
-                    broker,
-                    &execution_id,
-                    fence_generation,
-                )
-                .await;
-            });
-        }
-    });
-    Ok(EgressProxy { proxy_url: format!("socks5h://{address}"), task })
 }
 
 fn worker_context(
