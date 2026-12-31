@@ -129,50 +129,6 @@ fn main() {
         return;
     }
 
-    #[cfg(target_os = "freebsd")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__worker")) {
-        if let Err(error) = zij_engine::freebsd_worker::enter_worker_capability_mode() {
-            eprintln!("zij worker: {error}");
-            std::process::exit(1);
-        }
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                eprintln!("zij worker: cannot start async runtime: {error}");
-                std::process::exit(1);
-            }
-        };
-        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
-            std::sync::Arc::new(zij_engine::BsdWorkerRuntimeHost),
-        )) {
-            eprintln!("zij worker: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-
-    #[cfg(target_os = "openbsd")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__worker")) {
-        if let Err(error) = zij_engine::openbsd_worker::enter_worker_capability_mode() {
-            eprintln!("zij worker: {error}");
-            std::process::exit(1);
-        }
-        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                eprintln!("zij worker: cannot start async runtime: {error}");
-                std::process::exit(1);
-            }
-        };
-        if let Err(error) = runtime.block_on(zij_tools::worker_runtime::run_stdio_with_host(
-            std::sync::Arc::new(zij_engine::BsdWorkerRuntimeHost),
-        )) {
-            eprintln!("zij worker: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-
     init_tracing();
 
     let parser = std::thread::Builder::new()

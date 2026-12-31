@@ -907,17 +907,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "capsicum"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbcb0b33b28417c9dc8af6170cf93184f18668e41008c0cf04196958fa866e82"
-dependencies = [
- "ctor",
- "libc",
- "version_check",
-]
-
-[[package]]
 name = "cassowary"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1526,16 +1515,6 @@ checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "ctor"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a2785755761f3ddc1492979ce1e48d2c00d09311c39e4466429188f3dd6501"
-dependencies = [
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -10624,18 +10603,8 @@ dependencies = [
 name = "zij-sandbox-bsd"
 version = "2.0.0"
 dependencies = [
- "capsicum",
- "futures-util",
- "libc",
- "neurust-core",
- "neurust-worker",
- "rustix",
- "serde_json",
  "tempfile",
- "tokio",
- "tracing",
  "zij-sandbox",
- "zij-tools",
 ]
 
 [[package]]

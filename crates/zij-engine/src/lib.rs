@@ -22,10 +22,7 @@ pub mod local_models;
 pub mod mcp_oauth;
 pub mod mcp_oauth_discovery;
 pub mod mcp_oauth_profile;
-#[cfg(target_os = "freebsd")]
-pub use zij_sandbox_bsd::freebsd_worker;
-#[cfg(target_os = "openbsd")]
-pub use zij_sandbox_bsd::openbsd_worker;
+mod noop_executor;
 pub mod project_init;
 pub mod provider_health;
 pub mod run_service;
@@ -39,13 +36,7 @@ pub use zij_browser as browser;
 #[cfg(any(unix, test))]
 mod system_daemon;
 
-#[cfg(windows)]
-mod windows_executor;
-#[cfg(windows)]
-pub use windows_executor::WindowsSandboxExecutor;
 #[cfg(target_os = "linux")]
 mod execution_service;
-#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-pub use zij_sandbox_bsd::BsdWorkerRuntimeHost;
 #[cfg(target_os = "linux")]
 pub use zij_sandbox_linux::LinuxWorkerRuntimeHost;

@@ -612,11 +612,17 @@ impl Runtime {
                 .with_sandbox_runner(Arc::clone(&sandbox_runner)),
         );
         #[cfg(target_os = "freebsd")]
-        let sandbox_executor = Arc::new(crate::freebsd_worker::CapsicumExecutor);
+        let sandbox_executor = Arc::new(crate::noop_executor::NoopSandboxExecutor::new(
+            "Native BSD sandboxing is currently on hold; running via noop backend.",
+        ));
         #[cfg(target_os = "openbsd")]
-        let sandbox_executor = Arc::new(crate::openbsd_worker::OpenBsdExecutor);
+        let sandbox_executor = Arc::new(crate::noop_executor::NoopSandboxExecutor::new(
+            "Native BSD sandboxing is currently on hold; running via noop backend.",
+        ));
         #[cfg(windows)]
-        let sandbox_executor = Arc::new(crate::windows_executor::WindowsSandboxExecutor::new());
+        let sandbox_executor = Arc::new(crate::noop_executor::NoopSandboxExecutor::new(
+            "Sandboxed filesystem isolation is a known deficiency on Windows and will be addressed in a future release; running via noop backend.",
+        ));
 
         let mcp_registry = if connect_mcp && !system_daemon {
             #[cfg(target_os = "linux")]
