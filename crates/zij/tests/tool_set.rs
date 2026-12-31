@@ -61,7 +61,7 @@ webfetch_timeout_ms = 5000"#;
 
 /// Keep sandboxing configuration separate from the retired container tool.
 #[tokio::test]
-async fn the_container_sandbox_is_not_offered_without_a_verified_route() {
+async fn the_retired_container_tool_is_not_offered_without_a_verified_route() {
     let runtime = runtime_for(
         FrontEnd::Terminal,
         r#"[sandbox]
