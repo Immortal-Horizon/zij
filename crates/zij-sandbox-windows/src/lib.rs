@@ -9,7 +9,7 @@
 #[allow(unsafe_code)]
 #[doc(hidden)]
 pub mod windows_worker;
-pub mod worker_pipe_mux;
+
 mod workspace_broker;
 
 pub use workspace_broker::WindowsWorkerRuntimeHost;

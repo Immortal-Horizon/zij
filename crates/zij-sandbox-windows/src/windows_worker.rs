@@ -238,7 +238,6 @@ pub struct WindowsWorkerProcess {
     pub(crate) stdout: OwnedHandle,
     pub(crate) stderr: OwnedHandle,
     workspace_broker: Option<(OwnedHandle, OwnedHandle)>,
-    egress_broker: Option<(OwnedHandle, OwnedHandle)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,7 +276,6 @@ pub struct WindowsWorkerLaunch {
     pub workspace: std::path::PathBuf,
     pub access: neurust_core::tool::worker::WorkspaceAccess,
     pub scratch: std::path::PathBuf,
-    pub egress_broker: bool,
     pub network_scope: Option<neurust_core::permission::NetworkScope>,
     pub entrypoint: WorkerEntrypoint,
     pub memory_bytes: u64,
@@ -355,15 +353,6 @@ impl WindowsWorkerProcess {
         })))
     }
 
-    pub fn take_egress_broker(&mut self) -> Option<(tokio::fs::File, tokio::fs::File)> {
-        self.egress_broker.take().map(|(reader, writer)| {
-            (
-                tokio::fs::File::from_std(std::fs::File::from(reader)),
-                tokio::fs::File::from_std(std::fs::File::from(writer)),
-            )
-        })
-    }
-
     pub fn terminate_and_reap(self) -> io::Result<()> {
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
@@ -408,7 +397,6 @@ pub(crate) fn spawn_worker(
         workspace: workspace.to_path_buf(),
         access,
         scratch: scratch.to_path_buf(),
-        egress_broker: false,
         network_scope: None,
         entrypoint: WorkerEntrypoint::Standard,
         memory_bytes,
@@ -460,7 +448,6 @@ fn launch_worker_image(
     let workspace = launch.workspace.as_path();
     let access = launch.access;
     let scratch = launch.scratch.as_path();
-    let egress_enabled = launch.egress_broker;
     let workspace_isolation = launch.workspace_isolation;
     let appcontainer_enabled = launch.sandbox_mode == WorkerSandboxMode::AppContainer;
     let job = create_worker_job(launch.memory_bytes, launch.process_count)?;
@@ -476,16 +463,6 @@ fn launch_worker_image(
         let (request_reader, request_writer) = create_worker_pipe()?;
         let (response_reader, response_writer) = create_worker_pipe()?;
         Some(((request_reader, request_writer), (response_reader, response_writer)))
-    };
-    let egress_broker = if egress_enabled {
-        let (worker_to_host_reader, worker_to_host_writer) = create_worker_pipe()?;
-        let (host_to_worker_reader, host_to_worker_writer) = create_worker_pipe()?;
-        Some((
-            (worker_to_host_reader, worker_to_host_writer),
-            (host_to_worker_reader, host_to_worker_writer),
-        ))
-    } else {
-        None
     };
     for handle in [&mut parent_stdin, &mut parent_stdout, &mut parent_stderr] {
         // SAFETY: each handle is a live owned pipe endpoint; only the parent ends must be non-inheritable.
@@ -505,18 +482,6 @@ fn launch_worker_image(
             } == 0;
             request_denied || response_denied
         })
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if let Some(((worker_to_host_reader, _), (_, host_to_worker_writer))) = egress_broker.as_ref()
-        && (unsafe {
-            // SAFETY: this endpoint remains daemon-owned and must not inherit into the worker.
-            SetHandleInformation(worker_to_host_reader.as_raw_handle(), HANDLE_FLAG_INHERIT, 0)
-        } == 0
-            || unsafe {
-                // SAFETY: this endpoint remains daemon-owned and must not inherit into the worker.
-                SetHandleInformation(host_to_worker_writer.as_raw_handle(), HANDLE_FLAG_INHERIT, 0)
-            } == 0)
     {
         return Err(io::Error::last_os_error());
     }
@@ -602,12 +567,6 @@ fn launch_worker_image(
                 inherited_handles.push(request_writer.as_raw_handle());
                 inherited_handles.push(response_reader.as_raw_handle());
             }
-            if let Some(((_, worker_to_host_writer), (host_to_worker_reader, _))) =
-                egress_broker.as_ref()
-            {
-                inherited_handles.push(worker_to_host_writer.as_raw_handle());
-                inherited_handles.push(host_to_worker_reader.as_raw_handle());
-            }
             let mut attributes = vec![
                 (
                     PROC_THREAD_ATTRIBUTE_JOB_LIST,
@@ -666,13 +625,6 @@ fn launch_worker_image(
                 workspace_broker.as_ref().map(|((_, request), (response, _))| {
                     (request.as_raw_handle() as usize, response.as_raw_handle() as usize)
                 });
-            let egress_handles =
-                egress_broker.as_ref().map(|((_, worker_to_host), (host_to_worker, _))| {
-                    (
-                        host_to_worker.as_raw_handle() as usize,
-                        worker_to_host.as_raw_handle() as usize,
-                    )
-                });
             let worker_workspace = if appcontainer_enabled {
                 appcontainer_workspace_path(workspace)
             } else {
@@ -687,7 +639,6 @@ fn launch_worker_image(
             let environment = worker_environment(
                 scratch,
                 workspace_handles,
-                egress_handles,
                 (workspace_isolation == WorkspaceIsolation::DirectAcl).then_some(&worker_workspace),
                 appcontainer_enabled,
             )?;
@@ -782,11 +733,6 @@ fn launch_worker_image(
                 workspace_broker: workspace_broker.map(
                     |((request_reader, _), (_, response_writer))| (request_reader, response_writer),
                 ),
-                egress_broker: egress_broker.map(
-                    |((worker_to_host_reader, _), (_, host_to_worker_writer))| {
-                        (worker_to_host_reader, host_to_worker_writer)
-                    },
-                ),
             })
         })();
         // SAFETY: the attribute list was initialized successfully and `storage` is still alive.
@@ -827,7 +773,6 @@ pub(crate) fn create_worker_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
 fn worker_environment(
     scratch: &std::path::Path,
     workspace_handles: Option<(usize, usize)>,
-    egress_handles: Option<(usize, usize)>,
     direct_workspace_root: Option<&std::path::Path>,
     appcontainer_enabled: bool,
 ) -> io::Result<Vec<u16>> {
@@ -855,10 +800,6 @@ fn worker_environment(
             crate::workspace_broker::RESPONSE_HANDLE_ENV.to_owned(),
             response.to_string().into(),
         ));
-    }
-    if let Some((read, write)) = egress_handles {
-        variables.push(("ZIJ_EGRESS_READ_HANDLE".to_owned(), read.to_string().into()));
-        variables.push(("ZIJ_EGRESS_WRITE_HANDLE".to_owned(), write.to_string().into()));
     }
     if let Some(root) = direct_workspace_root {
         variables.push(("ZIJ_WORKER_DIRECT_WORKSPACE".to_owned(), "1".into()));
@@ -1499,11 +1440,8 @@ mod tests {
     fn worker_environment_carries_only_inherited_private_broker_handles() {
         let workspace = tempfile::tempdir().unwrap();
         let environment =
-            worker_environment(workspace.path(), Some((123, 456)), Some((789, 1011)), None, true)
-                .unwrap();
+            worker_environment(workspace.path(), Some((123, 456)), None, true).unwrap();
         let decoded = String::from_utf16_lossy(&environment);
-        assert!(decoded.contains("ZIJ_EGRESS_READ_HANDLE=789"));
-        assert!(decoded.contains("ZIJ_EGRESS_WRITE_HANDLE=1011"));
         assert!(!decoded.contains("NEURUST_WORKSPACE_ROOT="));
         assert!(!decoded.contains("NEURUST_EGRESS_PIPE="));
         assert!(decoded.contains("ZIJ_WORKER_WORKSPACE_REQUEST_HANDLE=123"));
@@ -1515,7 +1453,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let environment =
-            worker_environment(scratch.path(), None, None, Some(workspace.path()), true).unwrap();
+            worker_environment(scratch.path(), None, Some(workspace.path()), true).unwrap();
         let decoded = String::from_utf16_lossy(&environment);
         assert!(decoded.contains("ZIJ_WORKER_DIRECT_WORKSPACE=1"));
         assert!(
@@ -1540,7 +1478,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let environment =
-            worker_environment(scratch.path(), None, None, Some(workspace.path()), false).unwrap();
+            worker_environment(scratch.path(), None, Some(workspace.path()), false).unwrap();
         let decoded = String::from_utf16_lossy(&environment);
         let path = std::env::var("PATH").expect("PATH");
         assert!(decoded.contains(&format!("Path={path}")));
@@ -1934,7 +1872,6 @@ mod tests {
             workspace: workspace.path().to_path_buf(),
             access: neurust_core::tool::worker::WorkspaceAccess::None,
             scratch: workspace.path().to_path_buf(),
-            egress_broker: false,
             network_scope: Some(neurust_core::permission::NetworkScope::Unrestricted),
             entrypoint: WorkerEntrypoint::Standard,
             memory_bytes: 256 * 1024 * 1024,
@@ -1994,7 +1931,6 @@ mod tests {
                 workspace: workspace.path().to_path_buf(),
                 access: neurust_core::tool::worker::WorkspaceAccess::None,
                 scratch: workspace.path().to_path_buf(),
-                egress_broker: false,
                 network_scope: Some(scope),
                 entrypoint: WorkerEntrypoint::Standard,
                 memory_bytes: 256 * 1024 * 1024,
@@ -2060,7 +1996,6 @@ mod tests {
             workspace: workspace.path().to_path_buf(),
             access: neurust_core::tool::worker::WorkspaceAccess::ReadWrite,
             scratch: workspace.path().to_path_buf(),
-            egress_broker: false,
             network_scope: None,
             entrypoint: WorkerEntrypoint::Standard,
             memory_bytes: 256 * 1024 * 1024,
