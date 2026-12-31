@@ -593,4 +593,54 @@ mod tests {
         assert!(plan.mounts.iter().any(|mount| mount.target == Path::new("/dev/shm")));
         assert!(plan.mounts.iter().any(|mount| mount.target == Path::new("/tmp/browser-profile")));
     }
+
+    #[test]
+    fn topical_grants_and_limits_are_composed_without_widening_policy() {
+        let grant = TopicalGrant {
+            name: "sdk".into(),
+            host_path: PathBuf::from("/opt/sdk"),
+            guest_path: Some(PathBuf::from("/grants/sdk")),
+            access: MountAccess::ReadOnly,
+        };
+        let spec = SandboxSpec {
+            limits: ResourceLimits {
+                memory_bytes: Some(1024 * 1024 * 1024),
+                process_count: Some(128),
+                ..Default::default()
+            },
+            topical_grants: vec![grant.clone()],
+            ..SandboxSpec::new("/bin/sh", "/workspace")
+        };
+        let plan = SandboxComposer::new()
+            .with_layer(WorkspaceLayer::new("/work", MountAccess::ReadWrite))
+            .with_layer(TopicalGrantLayer { grants: vec![grant] })
+            .with_layer(PolicyCeilingLayer {
+                max_memory_bytes: Some(512 * 1024 * 1024),
+                max_process_count: Some(32),
+                require_enforce: false,
+            })
+            .resolve(spec, "linux-ns")
+            .unwrap();
+        assert_eq!(plan.limits.memory_bytes, Some(512 * 1024 * 1024));
+        assert_eq!(plan.limits.process_count, Some(32));
+        assert!(plan.warnings.iter().any(|warning| warning.contains("memory limit capped")));
+        assert!(plan.mounts.iter().any(|mount| {
+            mount.target == Path::new("/grants/sdk") && mount.access == MountAccess::ReadOnly
+        }));
+    }
+
+    #[test]
+    fn path_mapper_rejects_paths_outside_the_workspace_root() {
+        let mapper = PathMapper::workspace("/work", "/workspace");
+        assert_eq!(
+            mapper.to_guest(Path::new("/work/src/lib.rs")),
+            Some(PathBuf::from("/workspace/src/lib.rs"))
+        );
+        assert_eq!(mapper.to_guest(Path::new("/other/file")), None);
+        assert_eq!(
+            mapper.to_host(Path::new("/workspace/src/lib.rs")),
+            Some(PathBuf::from("/work/src/lib.rs"))
+        );
+        assert_eq!(mapper.to_host(Path::new("/tmp/file")), None);
+    }
 }
