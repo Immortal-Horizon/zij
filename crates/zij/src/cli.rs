@@ -313,6 +313,11 @@ pub enum Commands {
         #[arg(long, value_enum, default_value_t = DoctorFormat::Table)]
         format: DoctorFormat,
     },
+    /// Inspect the composable sandbox backend and resolved plans
+    Sandbox {
+        #[command(subcommand)]
+        command: SandboxCommands,
+    },
     /// Print this user's AppContainer SID for provisioning the selected workspace ACL
     #[cfg(windows)]
     WorkerSid {
@@ -336,6 +341,21 @@ pub enum Commands {
         /// Shell to generate for
         #[arg(value_enum)]
         shell: CompletionShell,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum SandboxCommands {
+    /// Show the selected backend and its verified capabilities
+    Status,
+    /// Print the resolved plan for a representative tool
+    Inspect {
+        /// Tool profile to inspect (shell, browser, lsp, mcp, or command)
+        #[arg(long, default_value = "shell")]
+        tool: String,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 

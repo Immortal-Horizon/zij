@@ -10449,6 +10449,7 @@ dependencies = [
  "zij-config",
  "zij-engine",
  "zij-protocol",
+ "zij-sandbox",
  "zij-tools",
  "zij-tui",
 ]

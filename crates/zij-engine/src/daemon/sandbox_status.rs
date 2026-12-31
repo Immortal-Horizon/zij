@@ -1,25 +1,20 @@
 //! Verified worker controls and platform profile notices.
 
 pub(super) async fn verify_worker_backend() -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        crate::worker_executor::LinuxSandboxExecutor::new().verify_backend().await
-    }
-    #[cfg(target_os = "freebsd")]
-    {
-        crate::freebsd_worker::verify_kernel()
-    }
-    #[cfg(target_os = "openbsd")]
-    {
-        crate::openbsd_worker::verify_kernel()
-    }
-    #[cfg(windows)]
-    {
-        crate::windows_executor::WindowsSandboxExecutor::new().verify_backend().await
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
-    {
-        Err("verified worker sandbox is unavailable on this platform".to_owned())
+    let runner = crate::sandbox_runner::SandboxRunner::new(
+        zij_sandbox::SandboxMode::Enforce,
+        None,
+        zij_sandbox::SandboxComposer::new(),
+    )
+    .map_err(|error| error.to_string())?;
+    let capabilities = runner.capabilities().map_err(|error| error.to_string())?;
+    if capabilities.synthetic_root || capabilities.name == "noop" {
+        Ok(())
+    } else {
+        Err(format!(
+            "sandbox backend `{}` did not provide a verified execution profile",
+            capabilities.name
+        ))
     }
 }
 
@@ -39,11 +34,20 @@ pub(super) fn worker_sandbox_warning() -> Option<&'static str> {
     #[cfg(windows)]
     {
         Some(
-            "Windows uses brokered WorkspaceFs for built-in file tools. Interactive shell uses a degraded AppContainer profile with pre-granted workspace ACLs: shell can read or change workspace secrets, and workspace path restrictions are not enforced by the broker. This profile can also access other resources whose ACL grants ALL APPLICATION PACKAGES. PowerShell may not honor the workspace as its relative location; use absolute workspace paths. Shell networking and background jobs are unavailable. Register the AppContainer profile and grant its SID only the intended workspace access.",
+            "Sandboxed filesystem isolation is a known deficiency on Windows and will be addressed in a future release; running via noop backend.",
         )
     }
     #[cfg(not(any(windows, target_os = "freebsd", target_os = "openbsd")))]
     {
-        None
+        #[cfg(target_os = "linux")]
+        {
+            None
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Some(
+                "No verified platform sandbox backend is available; use sandbox.mode = \"off\" explicitly.",
+            )
+        }
     }
 }

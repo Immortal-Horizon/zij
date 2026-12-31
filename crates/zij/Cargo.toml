@@ -36,6 +36,7 @@ neurust-worker.workspace = true
 neurust-workspace.workspace = true
 zij-tools.workspace = true
 zij-engine.workspace = true
+zij-sandbox.workspace = true
 zij-app-client.workspace = true
 zij-client.workspace = true
 zij-config.workspace = true

@@ -206,6 +206,9 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
             }
             return Ok(());
         }
+        Some(cli::Commands::Sandbox { command }) => {
+            return run_sandbox_command(&args.cwd()?, command);
+        }
         Some(cli::Commands::Voice { command: cli::VoiceCommands::Setup(setup) }) => {
             let workspace = args.cwd()?;
             let mut updates = Vec::new();
@@ -1166,6 +1169,87 @@ pub fn dispatch(args: Cli) -> Result<(), String> {
         }
         FrontEnd::Headless(_) => Err("headless command was not routed through the daemon".into()),
     }
+}
+
+fn run_sandbox_command(
+    workspace: &std::path::Path,
+    command: &cli::SandboxCommands,
+) -> Result<(), String> {
+    use zij_sandbox::{SandboxComposer, SandboxMode, SandboxSpec, ScratchLayer, WorkspaceLayer};
+
+    let mode = match std::env::var("ZIJ_SANDBOX_MODE").ok().as_deref() {
+        Some("off") => SandboxMode::Off,
+        Some("enforce") | None => SandboxMode::Enforce,
+        Some(value) => {
+            return Err(format!("invalid ZIJ_SANDBOX_MODE `{value}`; use enforce or off"));
+        }
+    };
+    let runner = zij_engine::sandbox_runner::SandboxRunner::new(
+        mode,
+        None,
+        SandboxComposer::new()
+            .with_layer(WorkspaceLayer::new(
+                workspace.to_path_buf(),
+                zij_sandbox::MountAccess::ReadWrite,
+            ))
+            .with_layer(ScratchLayer::default()),
+    )
+    .map_err(|error| error.to_string())?;
+    let capabilities = runner.capabilities().map_err(|error| error.to_string())?;
+
+    match command {
+        cli::SandboxCommands::Status => {
+            println!("backend: {}", runner.backend_name());
+            println!("mode: {}", if mode == SandboxMode::Off { "off" } else { "enforce" });
+            println!("synthetic_root: {}", capabilities.synthetic_root);
+            println!("pid_isolation: {}", capabilities.pid_isolation);
+            println!("resource_limits: {}", capabilities.resource_limits);
+            if let Some(note) = capabilities.deficiency_note {
+                println!("deficiency: {note}");
+            }
+        }
+        cli::SandboxCommands::Inspect { tool, json } => {
+            let program = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            let spec = SandboxSpec {
+                mode,
+                program: program.into(),
+                args: if cfg!(windows) {
+                    vec!["/C".into(), "ver".into()]
+                } else {
+                    vec!["-c".into(), "true".into()]
+                },
+                workdir: workspace.to_path_buf(),
+                layer_names: vec![tool.clone()],
+                ..SandboxSpec::new(program, workspace.to_path_buf())
+            };
+            let plan = runner.plan(spec).map_err(|error| error.to_string())?;
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&plan)
+                        .map_err(|error| format!("cannot encode sandbox plan: {error}"))?
+                );
+            } else {
+                println!("backend: {}", plan.backend_name);
+                println!("mode: {:?}", plan.mode);
+                println!("program: {}", plan.program.display());
+                println!("workdir: {}", plan.workdir.display());
+                println!("layers: {}", plan.warnings.len());
+                for mount in plan.mounts {
+                    println!(
+                        "mount: {:?} -> {} ({:?})",
+                        mount.source,
+                        mount.target.display(),
+                        mount.access
+                    );
+                }
+                for warning in plan.warnings {
+                    println!("warning: {warning}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn doctor_report(
