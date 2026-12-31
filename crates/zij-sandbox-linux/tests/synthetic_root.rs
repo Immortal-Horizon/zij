@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Stdio;
 
 use tempfile::tempdir;
 use zij_sandbox::{
@@ -34,7 +33,7 @@ fn run_or_skip(plan: zij_sandbox::SandboxPlan) -> Option<std::process::Output> {
         Ok(backend) => backend,
         Err(_) => return None,
     };
-    let mut child = match backend.spawn(&plan, StdioConfig::Capture) {
+    let child = match backend.spawn(&plan, StdioConfig::Capture) {
         Ok(child) => child.into_inner(),
         Err(_) => return None,
     };
