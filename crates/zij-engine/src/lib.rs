@@ -11,8 +11,6 @@ pub mod chatgpt_oauth;
 #[doc(hidden)]
 pub mod checkpoint_worker;
 mod checkpoints;
-#[cfg(any(target_os = "linux", test))]
-mod container_sandbox;
 pub mod credential_broker;
 mod credential_broker_resolution;
 mod session_state;

@@ -44,7 +44,6 @@ use tokio::task::JoinSet;
 
 pub(crate) struct LinuxSandboxExecutor {
     bubblewrap: tokio::sync::OnceCell<VerifiedBubblewrap>,
-    containers: Arc<crate::container_sandbox::ContainerRegistry>,
     lsp_workers: Arc<tokio::sync::Mutex<HashMap<String, PersistentLspWorker>>>,
     shell: Option<neurust_shell::Shell>,
 }
@@ -162,7 +161,6 @@ impl LinuxSandboxExecutor {
     pub(crate) fn new() -> Self {
         Self {
             bubblewrap: tokio::sync::OnceCell::new(),
-            containers: Arc::new(crate::container_sandbox::ContainerRegistry::default()),
             lsp_workers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             shell: None,
         }
@@ -466,10 +464,6 @@ impl LinuxSandboxExecutor {
         }
         serde_json::from_slice::<Result<serde_json::Value, String>>(&response)
             .map_err(|error| format!("invalid checkpoint worker response: {error}"))?
-    }
-
-    pub(crate) async fn shutdown_containers(&self) -> Result<(), String> {
-        self.containers.shutdown().await
     }
 
     #[cfg(target_os = "linux")]
@@ -2720,20 +2714,10 @@ impl ToolExecutor for LinuxSandboxExecutor {
                     ));
                 }
                 ToolExecutionRoute::ContainerService => {
-                    let request = tool
-                        .container_run_request(&input)
-                        .ok_or_else(|| Error::tool(tool.name(), "container request disappeared"))?
-                        .map_err(|error| Error::tool(tool.name(), error))?;
-                    return crate::container_sandbox::execute(
-                        tool.as_ref(),
-                        context,
-                        &input,
-                        request,
-                        capabilities,
-                        Arc::clone(&self.containers),
-                    )
-                    .await
-                    .map_err(|error| Error::tool(tool.name(), error));
+                    return Err(Error::tool(
+                        tool.name(),
+                        "container execution is unavailable while the composable sandbox backend is active",
+                    ));
                 }
                 ToolExecutionRoute::Worker => {}
             }
