@@ -510,6 +510,9 @@ impl LinuxSandboxExecutor {
         working_directory: &Path,
     ) -> Option<String> {
         const OUTPUT_LIMIT: usize = 1024 * 1024;
+        if self.sandbox_runner.is_some() {
+            return self.git_status_output_with_runner(workspace_root, working_directory).await;
+        }
         let git = zij_sandbox::worker_sandbox::find_executable("git").ok()?.canonicalize().ok()?;
         let workspace_root = workspace_root.canonicalize().ok()?;
         let working_directory = working_directory.canonicalize().ok()?;
@@ -573,6 +576,90 @@ impl LinuxSandboxExecutor {
         if let Some(task) = stderr_task {
             let _ = task.await;
         }
+        status.success().then(|| String::from_utf8_lossy(&output).into_owned())
+    }
+
+    async fn git_status_output_with_runner(
+        &self,
+        workspace_root: &Path,
+        working_directory: &Path,
+    ) -> Option<String> {
+        const OUTPUT_LIMIT: usize = 1024 * 1024;
+        let runner = self.sandbox_runner.as_ref()?;
+        let root = workspace_root.canonicalize().ok()?;
+        let cwd = working_directory.canonicalize().ok()?;
+        let relative = cwd.strip_prefix(&root).ok()?;
+        let git = zij_sandbox::worker_sandbox::find_executable("git").ok()?.canonicalize().ok()?;
+        let mode = if runner.backend_name() == "noop" {
+            zij_sandbox::SandboxMode::Off
+        } else {
+            zij_sandbox::SandboxMode::Enforce
+        };
+        let spec = zij_sandbox::SandboxSpec {
+            mode,
+            program: git.clone(),
+            args: vec![
+                "-C".into(),
+                PathBuf::from("/workspace").join(relative).to_string_lossy().into_owned(),
+                "-c".into(),
+                "core.fsmonitor=false".into(),
+                "status".into(),
+                "--porcelain=v1".into(),
+                "--branch".into(),
+                "-z".into(),
+                "--untracked-files=normal".into(),
+            ],
+            workdir: if mode == zij_sandbox::SandboxMode::Off { cwd.clone() } else { PathBuf::from("/workspace") },
+            mount_workspace: false,
+            ..zij_sandbox::SandboxSpec::new(git.clone(), cwd)
+        };
+        let mut mounts = vec![zij_sandbox::MountSpec::host_bind(
+            &git,
+            "/zij/bin/0",
+            zij_sandbox::MountAccess::ReadOnly,
+            "git-executable",
+        )];
+        if mode == zij_sandbox::SandboxMode::Enforce {
+            mounts.push(zij_sandbox::MountSpec::host_bind(
+                &git,
+                &git,
+                zij_sandbox::MountAccess::ReadOnly,
+                "git-executable-host-path",
+            ));
+        }
+        let layers: Vec<Box<dyn zij_sandbox::SandboxLayer>> = vec![
+            Box::new(zij_sandbox::WorkspaceLayer::new(
+                root,
+                zij_sandbox::MountAccess::ReadOnly,
+            )),
+            Box::new(zij_sandbox::DeclarativeLayer {
+                id: "git-status".into(),
+                stage: zij_sandbox::LayerStage::Tool,
+                mounts,
+                env: vec![
+                    zij_sandbox::EnvDirective { key: "HOME".into(), value: "/tmp".into(), sandbox_only: false, origin: "git-status".into() },
+                    zij_sandbox::EnvDirective { key: "TMPDIR".into(), value: "/tmp".into(), sandbox_only: false, origin: "git-status".into() },
+                    zij_sandbox::EnvDirective { key: "GIT_CONFIG_NOSYSTEM".into(), value: "1".into(), sandbox_only: false, origin: "git-status".into() },
+                    zij_sandbox::EnvDirective { key: "GIT_CONFIG_GLOBAL".into(), value: "/dev/null".into(), sandbox_only: false, origin: "git-status".into() },
+                    zij_sandbox::EnvDirective { key: "GIT_OPTIONAL_LOCKS".into(), value: "0".into(), sandbox_only: false, origin: "git-status".into() },
+                ],
+            }),
+        ];
+        let (_, child) = runner.spawn_with_layers(spec, layers, zij_sandbox::StdioConfig::Capture).ok()?;
+        let mut child = tokio::process::Child::from_std(child.into_inner()).ok()?;
+        let mut stdout = child.stdout.take()?;
+        let mut output = Vec::with_capacity(16 * 1024);
+        let read = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::io::AsyncReadExt::take(&mut stdout, (OUTPUT_LIMIT + 1) as u64).read_to_end(&mut output),
+        )
+        .await;
+        if !matches!(read, Ok(Ok(_))) || output.len() > OUTPUT_LIMIT {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return None;
+        }
+        let status = child.wait().await.ok()?;
         status.success().then(|| String::from_utf8_lossy(&output).into_owned())
     }
 
@@ -900,10 +987,15 @@ impl LinuxSandboxExecutor {
                 "approved_external_path",
             ));
         }
-        for executable_path in grant.executable_grants().iter().map(|grant| grant.path()) {
+        for (index, executable_path) in grant.executable_grants().iter().map(|grant| grant.path()).enumerate() {
+            let target = if mode == zij_sandbox::SandboxMode::Enforce {
+                PathBuf::from("/zij/bin").join(index.to_string())
+            } else {
+                executable_path.to_path_buf()
+            };
             mounts.push(zij_sandbox::MountSpec::host_bind(
                 executable_path,
-                executable_path,
+                target,
                 zij_sandbox::MountAccess::ReadOnly,
                 "pinned_executable",
             ));
