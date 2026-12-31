@@ -77,21 +77,6 @@ impl WindowsSandboxExecutor {
         self.worker_executable = Some(executable.into());
         self
     }
-
-    pub(crate) async fn verify_backend(&self) -> Result<(), String> {
-        let limits = limits(256 * 1024 * 1024, 1, 30_000, 64 * 1024)?;
-        let job = zij_sandbox_windows::windows_worker::create_worker_job(
-            limits.memory_bytes,
-            limits.process_count,
-        )
-        .map_err(|error| format!("Windows job limits are unavailable: {error}"))?;
-        drop(job);
-        tracing::debug!(
-            target: "zij::sandbox",
-            "Windows Job Object limits are available; secure workers also require an explicitly registered AppContainer profile"
-        );
-        Ok(())
-    }
 }
 
 impl Default for WindowsSandboxExecutor {
