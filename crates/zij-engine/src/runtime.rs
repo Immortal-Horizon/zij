@@ -533,8 +533,11 @@ impl Runtime {
         );
 
         #[cfg(target_os = "linux")]
-        let sandbox_executor =
-            Arc::new(crate::worker_executor::LinuxSandboxExecutor::new().with_shell(shell.clone()));
+        let sandbox_executor = Arc::new(
+            crate::worker_executor::LinuxSandboxExecutor::new()
+                .with_shell(shell.clone())
+                .with_sandbox_runner(Arc::clone(&sandbox_runner)),
+        );
         #[cfg(target_os = "freebsd")]
         let sandbox_executor = Arc::new(crate::freebsd_worker::CapsicumExecutor);
         #[cfg(target_os = "openbsd")]

@@ -46,6 +46,7 @@ pub(crate) struct LinuxSandboxExecutor {
     bubblewrap: tokio::sync::OnceCell<VerifiedBubblewrap>,
     lsp_workers: Arc<tokio::sync::Mutex<HashMap<String, PersistentLspWorker>>>,
     shell: Option<neurust_shell::Shell>,
+    sandbox_runner: Option<Arc<crate::sandbox_runner::SandboxRunner>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -163,11 +164,20 @@ impl LinuxSandboxExecutor {
             bubblewrap: tokio::sync::OnceCell::new(),
             lsp_workers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             shell: None,
+            sandbox_runner: None,
         }
     }
 
     pub(crate) fn with_shell(mut self, shell: neurust_shell::Shell) -> Self {
         self.shell = Some(shell);
+        self
+    }
+
+    pub(crate) fn with_sandbox_runner(
+        mut self,
+        runner: Arc<crate::sandbox_runner::SandboxRunner>,
+    ) -> Self {
+        self.sandbox_runner = Some(runner);
         self
     }
 
@@ -228,6 +238,9 @@ impl LinuxSandboxExecutor {
         tool: &str,
         mut request: WorkerRequest,
     ) -> Result<neurust_core::tool::worker::WorkerResponse, String> {
+        if let Some(runner) = &self.sandbox_runner {
+            runner.capabilities().map_err(|error| error.to_string())?;
+        }
         if tool.is_empty() || request.tool.id.is_empty() {
             return Err("user worker request has no tool identity".into());
         }
