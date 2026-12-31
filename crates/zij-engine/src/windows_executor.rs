@@ -717,8 +717,8 @@ fn limits(
 }
 
 fn validate_egress_runtime(
-    tool: &str,
-    destinations: &[neurust_core::tool::NetworkDestination],
+    _tool: &str,
+    _destinations: &[neurust_core::tool::NetworkDestination],
 ) -> Result<(), String> {
     Ok(())
 }
