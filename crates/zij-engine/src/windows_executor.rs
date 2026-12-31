@@ -422,6 +422,7 @@ impl WindowsSandboxBackend {
                 memory_bytes: effective.memory_bytes,
                 process_count: effective.process_count,
                 workspace_isolation,
+                egress_broker: false,
             },
         )
         .map_err(|error| {
@@ -792,7 +793,6 @@ async fn wait_interrupt(interrupt: Option<&std::sync::atomic::AtomicBool>) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn windows_attestation_covers_workspace_broker_and_kernel_limits() {
