@@ -843,6 +843,7 @@ impl Runtime {
             program: program.into(),
             args: Vec::new(),
             workdir: self.cwd.clone(),
+            mount_workspace: false,
             ..zij_sandbox::SandboxSpec::new(program, self.cwd.clone())
         };
         self.sandbox_runner
